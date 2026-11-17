@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.16)
+project(qpulse LANGUAGES C CXX)
+
+# Host:  cmake -B build && cmake --build build && ctest --test-dir build
+# QNX:   cmake -B build-qnx -DCMAKE_TOOLCHAIN_FILE=<Engineer 4's qnx toolchain file>
+#        (qcc defines __QNXNTO__, which selects the QNX code paths)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(QPULSE_WERROR "Treat warnings as errors" ON)
+
+# ---- shared contract (header-only, C and C++) ----
+add_library(qpulse_contract INTERFACE)
+target_include_directories(qpulse_contract INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# ---- Engineer 3: middleware ----
+add_library(qpulse_middleware
+    middleware/src/rt.cpp
+    middleware/src/pubsub.cpp
+    middleware/src/wakeup_qnx.cpp    # compiles to nothing off QNX
+    middleware/src/wakeup_posix.cpp  # compiles to nothing on QNX
+)
+target_include_directories(qpulse_middleware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/middleware/include)
+target_link_libraries(qpulse_middleware PUBLIC qpulse_contract)
+target_compile_options(qpulse_middleware PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+
+find_package(Threads REQUIRED)
+target_link_libraries(qpulse_middleware PUBLIC Threads::Threads)
+
+enable_testing()
+foreach(t test_pubsub test_priority)
+    add_executable(${t} middleware/tests/${t}.cpp)
+    target_link_libraries(${t} PRIVATE qpulse_middleware)
+    target_compile_options(${t} PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+endforeach()
+add_test(NAME pubsub COMMAND test_pubsub)
+add_test(NAME priority_fixed COMMAND test_priority)
