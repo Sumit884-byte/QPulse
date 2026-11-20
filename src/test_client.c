@@ -34,6 +34,20 @@
 
 static void show_usage(const char *progname);
 
+/* Reopen /dev/sensor0 after the resource manager was killed/restarted.
+ * Returns a fresh fd, or -1 on failure. */
+static int reconnect(const char *path)
+{
+    int fd;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        fd = open(path, O_RDWR);
+        if (fd != -1)
+            return fd;
+        usleep(200000); /* 200 ms between retries */
+    }
+    return -1;
+}
+
 /* ====================================================================== */
 /* Main                                                                   */
 /* ====================================================================== */
@@ -48,6 +62,7 @@ int main(int argc, char *argv[])
     int                 i;
     ssize_t             nbytes;
     char               *rate_arg = NULL;
+    int                 reconnects = 0; /* E4-6: count RM kill-9 reconnects */
 
     /* ---- Parse arguments ---- */
     if (argc > 2) {
@@ -100,6 +115,23 @@ int main(int argc, char *argv[])
         nbytes = read(fd, &frame, sizeof(sensor_frame_t));
 
         if (nbytes <= 0) {
+            /* E4-6: RM may have been kill--9'd; fd is now stale.
+             * Reopen /dev/sensor0 and report RECONNECT. */
+            if (errno == EIO || errno == EBADF || errno == ENXIO) {
+                fprintf(stderr, "Frame %d: read lost (%s) — waiting for RM restart…\n",
+                        i, strerror(errno));
+                close(fd);
+                fd = reconnect(DCMD_DEVICE_PATH);
+                if (fd == -1) {
+                    fprintf(stderr, "Frame %d: reconnect failed, giving up\n", i);
+                    break;
+                }
+                reconnects++;
+                printf(">>> RECONNECT #%d: reopened %s after RM restart\n",
+                       reconnects, DCMD_DEVICE_PATH);
+                i--; /* retry this frame */
+                continue;
+            }
             fprintf(stderr, "Frame %d: read error or EOF: %s\n",
                     i, strerror(errno));
             break;
@@ -141,6 +173,8 @@ int main(int argc, char *argv[])
 
     /* ---- Close and exit ---- */
     close(fd);
+    if (reconnects > 0)
+        printf("Reconnects total: %d (E4-6 fault-injection verified)\n", reconnects);
     printf("\nDone. Test client exiting.\n");
 
     return 0;

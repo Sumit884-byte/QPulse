@@ -37,3 +37,13 @@ foreach(t test_pubsub test_priority)
 endforeach()
 add_test(NAME pubsub COMMAND test_pubsub)
 add_test(NAME priority_fixed COMMAND test_priority)
+
+# Engineer 3 & 4 verification-gap benchmarks (host-buildable).
+foreach(b wakeup_bench pubsub_latency_bench priority_inversion_bench)
+    add_executable(${b} middleware/src/${b}.cpp)
+    target_link_libraries(${b} PRIVATE qpulse_middleware)
+    target_compile_options(${b} PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+endforeach()
+add_test(NAME wakeup_bench COMMAND wakeup_bench)
+add_test(NAME pubsub_latency_bench COMMAND pubsub_latency_bench)
+add_test(NAME priority_inversion_bench COMMAND priority_inversion_bench)
