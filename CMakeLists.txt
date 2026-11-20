@@ -47,3 +47,17 @@ endforeach()
 add_test(NAME wakeup_bench COMMAND wakeup_bench)
 add_test(NAME pubsub_latency_bench COMMAND pubsub_latency_bench)
 add_test(NAME priority_inversion_bench COMMAND priority_inversion_bench)
+
+# ---- Engineer 2: dynamic network re-binder (POSIX only) ----
+# Windows has no <ifaddrs.h>; skip the target there rather than fail the build.
+if(UNIX)
+    add_library(qpulse_net_rebinder STATIC net/src/net_rebinder.c)
+    target_include_directories(qpulse_net_rebinder PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/net/include)
+    target_link_libraries(qpulse_net_rebinder PUBLIC Threads::Threads)
+    target_compile_options(qpulse_net_rebinder PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+
+    add_executable(test_net_rebinder net/tests/test_net_rebinder.c)
+    target_link_libraries(test_net_rebinder PRIVATE qpulse_net_rebinder)
+    target_compile_options(test_net_rebinder PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+    add_test(NAME net_rebinder COMMAND test_net_rebinder)
+endif()

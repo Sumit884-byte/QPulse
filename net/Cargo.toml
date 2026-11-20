@@ -1,0 +1,25 @@
+[package]
+name = "nto-compat"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Tokio/async compatibility shim for QNX Neutrino 8.0 (aarch64-unknown-nto-qnx800)"
+publish = false
+
+# The deliverable file is nto_compat.rs, so it is the crate root.
+[lib]
+name = "nto_compat"
+path = "nto_compat.rs"
+
+[features]
+default = []
+# Pulls in Tokio for build_runtime(); the shim itself has no runtime dependency.
+tokio-runtime = ["dep:tokio"]
+
+# QNX has no libc crate support for the syspage; the nto paths declare their
+# own externs, so libc is only needed on other unix hosts.
+[target.'cfg(all(unix, not(target_os = "nto")))'.dependencies]
+libc = "0.2"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }

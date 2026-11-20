@@ -158,6 +158,32 @@ if build_qnx_test pulse_burst_qnx; then
 fi
 
 # ---------------------------------------------------------------------------
+# Engineer 2 – Feature B/C: network re-binder + Rust/Tokio nto shim
+# (todo.docx Member 2). Both are POSIX/Rust: <ifaddrs.h> and cargo are absent
+# on Windows/MinGW, so those hosts report SKIP instead of a failure.
+# ---------------------------------------------------------------------------
+if ! echo '#include <ifaddrs.h>' | gcc -std=c11 -E - >/dev/null 2>&1; then
+  skip "E2 cold-boot multicast recovery (no <ifaddrs.h> on this host; run on Linux/QNX)"
+elif gcc -std=c11 -Wall -Wextra -I "$ROOT/net/include" \
+    "$ROOT/net/src/net_rebinder.c" "$ROOT/net/tests/test_net_rebinder.c" \
+    -o "$BUILD/test_net_rebinder$EXE" -lpthread 2>/tmp/e2_nr_build.out \
+  && "$BUILD/test_net_rebinder$EXE" >/tmp/e2_nr.out 2>&1; then
+  ok "E2 cold-boot multicast recovery: $(grep -c '^  ok' /tmp/e2_nr.out) checks passed"
+else
+  bad "E2 cold-boot multicast recovery: $(tail -3 /tmp/e2_nr.out /tmp/e2_nr_build.out 2>/dev/null)"
+fi
+
+if command -v cargo >/dev/null 2>&1; then
+  if (cd "$ROOT/net" && cargo test --quiet --features tokio-runtime >/tmp/e2_nc.out 2>&1); then
+    ok "E2 nto_compat (Rust/Tokio): $(grep -Eo 'test result: ok\. [0-9]+ passed' /tmp/e2_nc.out | head -1)"
+  else
+    bad "E2 nto_compat (Rust/Tokio): $(tail -3 /tmp/e2_nc.out)"
+  fi
+else
+  skip "E2 nto_compat (Rust/Tokio) (cargo not available on this host)"
+fi
+
+# ---------------------------------------------------------------------------
 # Engineer 3 – Middleware & Data Transformation
 # ---------------------------------------------------------------------------
 header "Engineer 3 – Middleware & Data Transformation"

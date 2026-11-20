@@ -111,6 +111,14 @@ ok "E1 USE_HW_MMIO #ifdef present in sensor_resmgr.c"
 
 header "Engineer 2 – IPC Server & Transport Layer"
 
+# E2-B: Cold-boot multicast recovery (Member 2, Feature B)
+header "E2-B: Cold-boot multicast recovery"
+if run_on_target /tmp/test_net_rebinder >/tmp/e2_nr.out 2>&1; then
+  ok "E2 cold-boot multicast recovery: $(tail -1 /tmp/e2_nr.out)"
+else
+  bad "E2 cold-boot multicast recovery: $(tail -3 /tmp/e2_nr.out 2>/dev/null)"
+fi
+
 skip "E2 pulse survives sender death (manual: kill -9 sender, sub prints STILL READY)"
 skip "E2 noise-neighbor jitter (manual: two top windows)"
 

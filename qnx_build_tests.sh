@@ -24,6 +24,14 @@ fi
 echo "==> Building QPulse QNX tests (VARIANT=$VARIANT)"
 
 # ---------------------------------------------------------------------------
+# Member 2 Feature B: dynamic network re-binder / cold-boot multicast recovery
+# ---------------------------------------------------------------------------
+qcc -V"$VARIANT" -Wall -Wextra -O2 -I "$ROOT/net/include" \
+    "$ROOT/net/src/net_rebinder.c" "$ROOT/net/tests/test_net_rebinder.c" \
+    -o "$ROOT/bin/test_net_rebinder" -lpthread
+echo "  built bin/test_net_rebinder"
+
+# ---------------------------------------------------------------------------
 # E1-3: Torn read / race on lock-free ring
 # ---------------------------------------------------------------------------
 qcc -V"$VARIANT" -Wall -Wextra -O2 -I "$ROOT/include" \

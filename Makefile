@@ -5,6 +5,8 @@
 #   make            - build sensor_resmgr and test_client (VARIANT=gcc_ntox86_64)
 #   make VARIANT=gcc_ntoaarch64le - cross-build for aarch64le
 #   make clean       - remove all binaries and objects
+#   make net-rebinder - build + run the network re-binder test (POSIX host)
+#   make nto-compat  - run the Rust nto_compat tests (needs cargo)
 #
 
 VARIANT ?= gcc_ntox86_64
@@ -31,8 +33,25 @@ sensor_resmgr: src/sensor_resmgr.c include/ipc_contract.h
 test_client: src/test_client.c include/ipc_contract.h
 	$(QCC) $(QCC_FLAGS) -o bin/test_client src/test_client.c
 
+# ---- Member 2: dynamic network re-binder (Feature B) ----
+# POSIX only: Windows/MinGW has no <ifaddrs.h>, so run this on Linux/WSL/QNX.
+NET_CC     ?= cc
+NET_CFLAGS  = -std=c11 -Wall -Wextra -O2
+NET_SRC     = net/src/net_rebinder.c net/tests/test_net_rebinder.c
+
+net-rebinder: hostbuild
+	$(NET_CC) $(NET_CFLAGS) -I net/include $(NET_SRC) -o hostbuild/test_net_rebinder -lpthread
+	./hostbuild/test_net_rebinder
+
+hostbuild:
+	@mkdir -p hostbuild
+
+# ---- Member 2: Rust/Tokio QNX compatibility shim (Feature C) ----
+nto-compat:
+	cd net && cargo test --features tokio-runtime
+
 clean:
-	rm -f bin/sensor_resmgr bin/test_client
+	rm -f bin/sensor_resmgr bin/test_client hostbuild/test_net_rebinder
 	@echo "Cleaned build artifacts."
 
-.PHONY: all clean
+.PHONY: all net-rebinder nto-compat clean
