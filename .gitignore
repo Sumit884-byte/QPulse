@@ -1,3 +1,7 @@
 build*/
 *.kev
 .DS_Store
+
+# Local environment (holds EXA_API_KEY); never commit
+.env
+node_modules/

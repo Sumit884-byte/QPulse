@@ -1,0 +1,17 @@
+{
+  "name": "qpulse-exa-search",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Exa web search helper for QPulse research (QNX 8.0 docs, RT scheduling papers).",
+  "type": "module",
+  "main": "search.mjs",
+  "bin": {
+    "qpulse-exa-search": "search.mjs"
+  },
+  "scripts": {
+    "search": "node search.mjs"
+  },
+  "dependencies": {
+    "exa-js": "2.29.0"
+  }
+}
