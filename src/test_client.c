@@ -23,7 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <sys/ioctl.h>
+#include <devctl.h>
 #include <sys/types.h>
 
 #include "ipc_contract.h"
@@ -43,11 +43,14 @@ int main(int argc, char *argv[])
     int                 fd;           /* /dev/sensor0 file descriptor   */
     sensor_frame_t      frame;        /* latest frame read              */
     sensor_status_t     status;       /* devctl status struct           */
-    uint32_t            rate;         /* requested sampling rate        */
+    uint32_t            rate = 50;    /* requested sampling rate        */
     int                 nframes;      /* number of frames to read       */
     int                 i;
     ssize_t             nbytes;
     char               *rate_arg = NULL;
+    uint64_t            last_seq = 0;
+    int                 failures = 0;
+    int                 err;
 
     /* ---- Parse arguments ---- */
     if (argc > 2) {
@@ -78,14 +81,13 @@ int main(int argc, char *argv[])
     printf("Opened %s successfully\n", DCMD_DEVICE_PATH);
 
     /* ---- Set sample rate via devctl DCMD_SENSOR_SET_RATE ---- */
-    if (rate != 0) {
-        if (devctl(fd, DCMD_SENSOR_SET_RATE, &rate, sizeof(rate), NULL) == -1) {
-            fprintf(stderr, "ERROR: devctl(DCMD_SENSOR_SET_RATE %u): %s\n",
-                    rate, strerror(errno));
-        }
-        else {
-            printf("Set sample rate to %u Hz\n", rate);
-        }
+    if ((err = devctl(fd, DCMD_SENSOR_SET_RATE, &rate, sizeof(rate), NULL)) != EOK) {
+        fprintf(stderr, "ERROR: devctl(DCMD_SENSOR_SET_RATE %u): %s\n",
+                rate, strerror(err));
+        failures++;
+    }
+    else {
+        printf("Set sample rate to %u Hz\n", rate);
     }
 
     /* ---- Read 20 sensor_frame_t frames ---- */
@@ -102,14 +104,24 @@ int main(int argc, char *argv[])
         if (nbytes <= 0) {
             fprintf(stderr, "Frame %d: read error or EOF: %s\n",
                     i, strerror(errno));
+            failures++;
             break;
         }
 
         if (nbytes != sizeof(sensor_frame_t)) {
             fprintf(stderr, "Frame %d: short read (%zd != %zu bytes)\n",
                     i, nbytes, sizeof(sensor_frame_t));
+            failures++;
             break;
         }
+
+        /* A blocking read returns the next sample, so ids must increase. */
+        if (frame.sequence_id <= last_seq) {
+            fprintf(stderr, "Frame %d: sequence_id %llu did not increase\n",
+                    i, (unsigned long long)frame.sequence_id);
+            failures++;
+        }
+        last_seq = frame.sequence_id;
 
         /* Print frame data */
         printf("%-12llu %-18llu %-10.3f %-10.3f %-10.3f %-10.3f %#06x\n",
@@ -125,9 +137,10 @@ int main(int argc, char *argv[])
 
     /* ---- Query DCMD_SENSOR_GET_STATUS ---- */
     memset(&status, 0, sizeof(status));
-    if (devctl(fd, DCMD_SENSOR_GET_STATUS, &status, sizeof(status), NULL) == -1) {
+    if ((err = devctl(fd, DCMD_SENSOR_GET_STATUS, &status, sizeof(status), NULL)) != EOK) {
         fprintf(stderr, "ERROR: devctl(DCMD_SENSOR_GET_STATUS): %s\n",
-                strerror(errno));
+                strerror(err));
+        failures++;
     }
     else {
         printf("\n--- DCMD_SENSOR_GET_STATUS ---\n");
@@ -137,13 +150,18 @@ int main(int argc, char *argv[])
         printf("  overrun_count:     %u\n", status.overrun_count);
         printf("  active_mode:       %u (0=simulated, 1=hardware)\n",
                status.active_mode);
+        if (status.sample_rate_hz != rate) {
+            fprintf(stderr, "ERROR: status reports %u Hz, expected %u Hz\n",
+                    status.sample_rate_hz, rate);
+            failures++;
+        }
     }
 
     /* ---- Close and exit ---- */
     close(fd);
-    printf("\nDone. Test client exiting.\n");
+    printf("\nDone. %s\n", failures ? "FAILED" : "PASS");
 
-    return 0;
+    return failures ? 1 : 0;
 }
 
 /* ====================================================================== */

@@ -14,24 +14,30 @@ VARIANT ?= gcc_ntox86_64
 # Derive compiler and flags from variant
 ifeq ($(VARIANT), gcc_ntox86_64)
   QCC          = qcc
-  QCC_FLAGS    = -Vgcc_ntox86_64 -Wall -Wextra -O2
+  QCC_FLAGS    = -Vgcc_ntox86_64
 else ifeq ($(VARIANT), gcc_ntoaarch64le)
   QCC          = qcc
-  QCC_FLAGS    = -Vgcc_ntoaarch64le -Wall -Wextra -O2
+  QCC_FLAGS    = -Vgcc_ntoaarch64le
 else
   $(error Unknown VARIANT=$(VARIANT). Use gcc_ntox86_64 or gcc_ntoaarch64le.)
 endif
+QCC_FLAGS += -std=c11 -D_QNX_SOURCE -Wall -Wextra -O2 -Iinclude
 
 # Target binaries
-TARGETS = sensor_resmgr test_client
+TARGETS = bin/sensor_resmgr bin/test_client
 
 all: $(TARGETS)
 
-sensor_resmgr: src/sensor_resmgr.c include/ipc_contract.h
-	$(QCC) $(QCC_FLAGS) -o bin/sensor_resmgr src/sensor_resmgr.c
+sensor_resmgr: bin/sensor_resmgr
+test_client: bin/test_client
 
-test_client: src/test_client.c include/ipc_contract.h
-	$(QCC) $(QCC_FLAGS) -o bin/test_client src/test_client.c
+bin/sensor_resmgr: src/sensor_resmgr.c include/ipc_contract.h
+	@mkdir -p bin
+	$(QCC) $(QCC_FLAGS) -o $@ src/sensor_resmgr.c -lm
+
+bin/test_client: src/test_client.c include/ipc_contract.h
+	@mkdir -p bin
+	$(QCC) $(QCC_FLAGS) -o $@ src/test_client.c
 
 # ---- Member 2: dynamic network re-binder (Feature B) ----
 # POSIX only: Windows/MinGW has no <ifaddrs.h>, so run this on Linux/WSL/QNX.
@@ -54,4 +60,4 @@ clean:
 	rm -f bin/sensor_resmgr bin/test_client hostbuild/test_net_rebinder
 	@echo "Cleaned build artifacts."
 
-.PHONY: all net-rebinder nto-compat clean
+.PHONY: all sensor_resmgr test_client net-rebinder nto-compat clean
