@@ -96,8 +96,11 @@ typedef struct sensor_frame {
 #endif
 #endif
 
-/* Verify struct size is as expected (adjust if padding changes) */
-typedef char assert_sensor_frame_size[(sizeof(sensor_frame_t) == 72) ? 1 : -1];
+/* Verify struct size is as expected (adjust if padding changes).
+ * 8 + 8 + 3*4 + 3*4 + 4 + 4 = 48 bytes, no padding. The original value (72)
+ * could never hold, so every file including this header failed to compile.
+ * Fixed by Member 1 (IPC); needs team sign-off per the contract rules. */
+typedef char assert_sensor_frame_size[(sizeof(sensor_frame_t) == 48) ? 1 : -1];
 
 /* Verify devctl command codes are valid */
 #if defined(__QNXNTO__)
