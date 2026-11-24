@@ -61,3 +61,36 @@ if(UNIX)
     target_compile_options(test_net_rebinder PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
     add_test(NAME net_rebinder COMMAND test_net_rebinder)
 endif()
+
+# ---- Member 1: native QNX IPC (Feature A) ----
+# ipc_channel: MsgSend/MsgReceive/MsgReply (QNX; stubs elsewhere)
+# shmem_ring:  zero-copy /dev/shmem ring + pulse wakeups (POSIX; pulses on QNX)
+if(UNIX)
+    add_library(qpulse_ipc STATIC ipc/src/ipc_channel.c ipc/src/shmem_ring.c)
+    target_include_directories(qpulse_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ipc/include)
+    target_link_libraries(qpulse_ipc PUBLIC qpulse_contract Threads::Threads)
+    set_target_properties(qpulse_ipc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(qpulse_ipc PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+    find_library(QPULSE_RT_LIB rt) # shm_open lives in librt on older glibc
+    if(QPULSE_RT_LIB)
+        target_link_libraries(qpulse_ipc PUBLIC ${QPULSE_RT_LIB})
+    endif()
+
+    foreach(t test_shmem_ring test_ipc_channel)
+        add_executable(${t} ipc/tests/${t}.c)
+        target_link_libraries(${t} PRIVATE qpulse_ipc)
+        set_target_properties(${t} PROPERTIES C_STANDARD 11)
+        target_compile_options(${t} PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+    endforeach()
+    add_test(NAME shmem_ring COMMAND test_shmem_ring)
+    add_test(NAME ipc_channel COMMAND test_ipc_channel)
+    set_tests_properties(ipc_channel PROPERTIES SKIP_RETURN_CODE 77) # QNX-only test
+
+    add_executable(ipc_latency_bench ipc/bench/ipc_latency_bench.c)
+    target_link_libraries(ipc_latency_bench PRIVATE qpulse_ipc)
+    if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+        target_link_libraries(ipc_latency_bench PRIVATE socket) # socketpair() is in libsocket on QNX
+    endif()
+    set_target_properties(ipc_latency_bench PROPERTIES C_STANDARD 11)
+    target_compile_options(ipc_latency_bench PRIVATE -Wall -Wextra $<$<BOOL:${QPULSE_WERROR}>:-Werror>)
+endif()
