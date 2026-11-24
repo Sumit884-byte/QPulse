@@ -25,7 +25,7 @@ struct RtParams {
     int cpu = -1;              // >=0 pins the thread to this CPU (QNX runmask)
     // strict: fail if RT scheduling can't be applied. Defaults to true on QNX
     // (a silent fallback would invalidate every timing claim) and false on
-    // host builds so the functional tests run on a laptop.
+    // non-QNX builds so the functional tests can run off-target.
 #ifdef __QNXNTO__
     bool strict = true;
 #else
