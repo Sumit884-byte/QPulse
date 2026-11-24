@@ -1,4 +1,4 @@
-// Host (Linux/macOS) implementation of WakeupChannel for laptop testing.
+// Non-QNX (POSIX) implementation of WakeupChannel for off-target testing.
 // Same contract as the QNX version; priorities are ignored.
 #ifndef __QNXNTO__
 

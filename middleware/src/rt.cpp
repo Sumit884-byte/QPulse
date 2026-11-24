@@ -1,6 +1,7 @@
 #include "qpulse/rt.hpp"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -67,7 +68,10 @@ void pin_self(int cpu) {
     if (cpu < 0) return;
 #ifdef __QNXNTO__
     uint64_t runmask = uint64_t{1} << cpu;
-    ThreadCtl(_NTO_TCTL_RUNMASK, (void*)runmask);
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void*)runmask) == -1) {
+        // Don't fail silently: an unpinned thread invalidates contention tests.
+        std::fprintf(stderr, "qp: pinning thread to CPU %d failed: %s\n", cpu, std::strerror(errno));
+    }
 #else
     (void)cpu; // not needed for host functional tests
 #endif

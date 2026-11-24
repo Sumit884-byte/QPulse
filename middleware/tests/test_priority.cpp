@@ -25,6 +25,10 @@
 #include <mutex>
 #include <vector>
 
+#ifdef __QNXNTO__
+#include <sys/syspage.h>
+#endif
+
 using namespace qp;
 using Sample = qp_sensor_sample_t;
 
@@ -46,7 +50,7 @@ constexpr int kHogBurstMs = 5;
 void sleep_ns(long ns) {
     timespec ts{ns / 1000000000L, ns % 1000000000L};
 #ifdef __APPLE__
-    nanosleep(&ts, nullptr); // macOS has no clock_nanosleep
+    nanosleep(&ts, nullptr); // no clock_nanosleep on this platform
 #else
     clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
 #endif
@@ -64,6 +68,16 @@ uint64_t pct(std::vector<uint64_t>& v, double p) {
 int main(int argc, char** argv) {
     const bool inherit_mode = argc > 1 && std::strcmp(argv[1], "inherit") == 0;
     std::printf("mode: %s\n", inherit_mode ? "inherit (expected to show inversion)" : "fixed (QPulse default)");
+
+#ifdef __QNXNTO__
+    // Subscriber + hog share CPU 0, publisher runs on CPU 1. With one CPU the
+    // hog would also starve the publisher and the result would mean nothing.
+    if (_syspage_ptr->num_cpu < 2) {
+        std::printf("priority check: SKIPPED (needs >= 2 CPUs, this system has %u)\n",
+                    unsigned(_syspage_ptr->num_cpu));
+        return 77; // conventional "skipped" exit code (CTest / automake)
+    }
+#endif
 
     // Main thread above everything we create, so orchestration isn't starved.
     if (int rc = set_current_thread_rt(SCHED_FIFO, kMainPrio); rc != 0)

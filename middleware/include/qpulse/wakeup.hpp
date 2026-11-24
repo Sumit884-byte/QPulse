@@ -6,7 +6,7 @@
 // subscriber's priority (Becker et al., RTAS 2023, rule R8; QNX 8.0
 // ChannelCreate docs). Pulses are also sent at the subscriber's own priority.
 //
-// Host: mutex + condition variable, same semantics, for laptop testing.
+// Non-QNX builds: mutex + condition variable, same semantics, for off-target testing.
 #pragma once
 
 #include <cstdint>

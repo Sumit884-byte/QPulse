@@ -6,10 +6,10 @@ The typed publish/subscribe layer, real-time thread setup, and the priority-inve
 
 | Item | State |
 |---|---|
-| `Topic<T>` / `Publisher<T>` / `Subscriber<T>` API | Done. Tests pass on macOS, also under ThreadSanitizer. |
-| Real-time threads (`SCHED_FIFO`, explicit scheduling, CPU pinning) | Done. Checked against the QNX 8.0 signatures; **not yet run on a target**. |
-| QNX wakeup path (channel + pulses) | Done. Checked against the QNX 8.0 signatures; **not yet run on a target**. |
-| Priority-inversion A/B test | Done. **Needs a QNX 8.0 target** to produce real results. |
+| `Topic<T>` / `Publisher<T>` / `Subscriber<T>` API | Done. Tests pass, also under ThreadSanitizer. |
+| Real-time threads (`SCHED_FIFO`, explicit scheduling, CPU pinning) | **Passes on QNX 8.0.** |
+| QNX wakeup path (channel + pulses) | **Passes on QNX 8.0.** |
+| Priority-inversion A/B test | **Confirmed on QNX 8.0.** Results below. |
 | Cross-process transport | Engineer 2's work. The hooks are below. |
 | `ipc_contract.h` | **DRAFT.** Everyone please review it, then we freeze it. |
 
@@ -71,8 +71,35 @@ tracelogger -n 0 -s 5 -f /tmp/qpulse_fixed.kev &
 
 The `inherit` mode switches off both protections on purpose, to show the bug the design avoids. If it **doesn't** show the drop on 8.0, record that: it would mean pulses don't lower the receiver's priority there. The `fixed` mode is safe either way.
 
+## Running the tests on QNX in QEMU (no hardware needed)
+
+`scripts/qemu_test.sh` does the whole loop:
+1. Builds the tests with `qcc`.
+2. Boots a QNX 8.0 VM with `mkqnximage --run=-h`.
+3. Copies the tests in over ssh, runs them, and stops the VM.
+
+```sh
+source ~/qnx800/qnxsdp-env.sh   # QNX SDP 8.0 (mkqnximage runs on Linux or Windows/WSL2 hosts)
+scripts/qemu_test.sh            # logs go to build/qemu-x86_64/results/
+QPULSE_KEEP_VM=1 scripts/qemu_test.sh   # leave the VM up so you can ssh in
+```
+
+Exit codes: `0` means the required tests passed, `1` means a test failed, `2` means setup failed.
+
+In a VM, the **priority** results are real evidence: they come from kernel bookkeeping. The **latency** numbers aren't, because the host can preempt the virtual CPUs. `test_priority` needs at least 2 virtual CPUs and reports SKIPPED otherwise. `mkqnximage --help=brief` shows how to set the CPU count; the docs don't list that option.
+
+## Results on QNX 8.0
+
+QNX 8.0.0, x86_64, 2 vCPUs, QEMU VM. The subscriber ran at priority 50 and the publisher at 20, with a CPU hog at priority 30 on the subscriber's core.
+
+| Mode | Lowest subscriber priority seen | Latency p50 | Latency max |
+|---|---|---|---|
+| **QPulse design** (`_NTO_CHF_FIXED_PRIORITY` + pulse at subscriber priority) | **50** (never dropped) | 13 µs | 333 µs |
+| Protections off (pulse at the publisher's priority, inheritance on) | **20** (dragged down) | 9,906 µs | 20,445 µs |
+
+This settles the open question: **on QNX 8.0, a pulse sent at the publisher's priority does lower the receiving subscriber.** Once lowered, the subscriber waited behind the hog for up to the hog's whole 20 ms burst. The QPulse design prevents that. The priority numbers are kernel bookkeeping, so they hold in a VM; the latencies show the effect but aren't real-time evidence.
+
 ## Not yet verified
 
-- Nothing has run on QNX. The QNX code was only type-checked against declarations copied from the 8.0 docs.
-- Whether a pulse sent at priority −1 lowers the receiver on 8.0. The docs only say the priority "might change". `test_priority inherit` answers this.
+- Absolute latencies on real hardware.
 - `procmgr_ability()` for `PROCMGR_AID_PRIORITY` from a non-root process. We only need it if someone goes above 63.
