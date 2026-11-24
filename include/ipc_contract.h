@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define QP_CONTRACT_VERSION 1u
+#define QP_CONTRACT_VERSION 2u
 
 /* ====================================================================== */
 /* Device & Namespace Paths                                               */
@@ -52,10 +52,12 @@ extern "C" {
 #define PULSE_EMERGENCY_STOP (_PULSE_CODE_MINAVAIL + 3)
 
 /* ====================================================================== */
-/* Custom devctl() Commands (class _DCMD_MISC, using __DIOF/__DIOT/__DIOTF)*/
+/* Custom devctl() Commands (class _DCMD_MISC)                           */
+/* QNX direction macros: __DIOT = data TO the device (client -> driver),  */
+/* __DIOF = data FROM the device (driver -> client), __DION = no data.    */
 /* ====================================================================== */
 /* Sampling rate control: takes uint32_t sampling frequency in Hz (1-1000)*/
-#define DCMD_SENSOR_SET_RATE __DIOF(_DCMD_MISC, 1, uint32_t)
+#define DCMD_SENSOR_SET_RATE __DIOT(_DCMD_MISC, 1, uint32_t)
 
 /* Get status: returns struct with sample_rate_hz, total_samples, overrun,
    and active_mode (0=simulated waveform, 1=hardware MMIO/I2C)          */
@@ -66,10 +68,10 @@ typedef struct {
     uint8_t  active_mode;
 } sensor_status_t;
 
-#define DCMD_SENSOR_GET_STATUS __DIOT(_DCMD_MISC, 2, sensor_status_t)
+#define DCMD_SENSOR_GET_STATUS __DIOF(_DCMD_MISC, 2, sensor_status_t)
 
 /* Reset all counters (sample total, overrun)                           */
-#define DCMD_SENSOR_RESET_STATS __DIOTF(_DCMD_MISC, 3, void)
+#define DCMD_SENSOR_RESET_STATS __DION(_DCMD_MISC, 3)
 
 /* ====================================================================== */
 /* Packed Data Frame Struct (sensor_frame_t)                            */
