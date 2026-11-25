@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT
 /*
  * test_ipc_channel.c - tests for the native QNX request/reply channel (Member 1).
  * QNX only: on other hosts it prints SKIP and exits 77.
  */
+#define _POSIX_C_SOURCE 200809L
 #include "qpulse/ipc_channel.h"
+#include "ipc_contract.h"
 
 #include <stdio.h>
 
@@ -21,12 +24,13 @@ int main(void)
 #include <string.h>
 #include <sys/neutrino.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define T_ECHO     QP_IPC_TYPE_ECHO          /* reply status = payload length, body echoed */
-#define T_FAIL     (QP_IPC_TYPE_BASE + 2u)   /* reply with MsgError(EPERM)                 */
-#define T_GETPULSE (QP_IPC_TYPE_BASE + 3u)   /* reply status = last user pulse value       */
-#define T_QUIT     (QP_IPC_TYPE_BASE + 4u)
+#define T_FAIL     (QP_IPC_TYPE_BASE + 3u)   /* reply with MsgError(EPERM)                 */
+#define T_GETPULSE (QP_IPC_TYPE_BASE + 4u)   /* reply status = last user pulse value       */
+#define T_QUIT     (QP_IPC_TYPE_BASE + 5u)
 #define TEST_PULSE (_PULSE_CODE_MINAVAIL + 5)
 #define SERVER_CAP 8192u
 
@@ -63,6 +67,13 @@ static void server(const char *name)
         }
         switch (h->type) {
         case T_ECHO:     qp_ipc_reply(ev.rcvid, (long)h->len, buf, ev.len); break;
+        case QP_IPC_TYPE_SENSOR_FRAME: {
+            sensor_frame_t frame;
+            int rc = qp_ipc_decode_sensor_frame(buf, ev.len, &frame);
+            if (rc < 0) qp_ipc_reply_error(ev.rcvid, -rc);
+            else qp_ipc_reply(ev.rcvid, (long)sizeof frame, &frame, sizeof frame);
+            break;
+        }
         case T_FAIL:     qp_ipc_reply_error(ev.rcvid, EPERM); break;
         case T_GETPULSE: qp_ipc_reply(ev.rcvid, last_pulse, NULL, 0); break;
         case T_QUIT:
@@ -74,12 +85,18 @@ static void server(const char *name)
     }
 }
 
+static void pause_ns(long ns)
+{
+    const struct timespec delay = {0, ns};
+    (void)nanosleep(&delay, NULL);
+}
+
 static int connect_retry(const char *name)
 {
     int coid = -ENOENT;
     for (int i = 0; i < 400 && coid < 0; i++) {
         coid = qp_ipc_connect(name);
-        if (coid < 0) usleep(5000);
+        if (coid < 0) pause_ns(5000000);
     }
     return coid;
 }
@@ -95,6 +112,7 @@ int main(void)
     char name[64];
     snprintf(name, sizeof name, "qpulse_test_ipc_%d", (int)getpid());
     pid_t pid = fork();
+    if (pid == -1) { perror("fork"); return 1; }
     if (pid == 0) server(name);
 
     int coid = connect_retry(name);
@@ -121,6 +139,13 @@ int main(void)
     }
     CHECK(bad == 0);
 
+    puts("test_sensor_frame_round_trip");
+    const sensor_frame_t sent = {.sequence_id = 42, .temperature_c = 25.0f};
+    sensor_frame_t received = {0};
+    CHECK(qp_ipc_send_sensor_frame(coid, &sent, &received) == 0);
+    CHECK(memcmp(&sent, &received, sizeof sent) == 0);
+    CHECK(call_type(coid, QP_IPC_TYPE_SENSOR_FRAME) == -EMSGSIZE);
+
     puts("test_error_propagates");
     CHECK(call_type(coid, T_FAIL) == -EPERM);
     CHECK(call_type(coid, QP_IPC_TYPE_BASE + 99u) == -ENOTSUP);
@@ -140,7 +165,7 @@ int main(void)
     long got = 0;
     for (int i = 0; i < 100 && got != 4242; i++) {
         got = call_type(coid, T_GETPULSE);
-        if (got != 4242) usleep(1000);
+        if (got != 4242) pause_ns(1000000);
     }
     CHECK(got == 4242);
 

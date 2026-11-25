@@ -1,19 +1,24 @@
+// SPDX-License-Identifier: MIT
 /*
  * ipc_channel.c - native QNX request/reply channel (Member 1, Feature A).
  * See ipc_channel.h for the design.
  */
-#include "qpulse/ipc_channel.h"
+#include "ipc_channel.h"
+#include "ipc_contract.h"
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
+
+_Static_assert(sizeof(qp_ipc_hdr_t) == 8, "QPulse IPC header must be 8 bytes");
 
 #ifdef __QNXNTO__
 
-#include <string.h>
-#include <sys/dispatch.h>
 #include <sys/iofunc.h>
+#include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <time.h>
 
 _Static_assert(QP_IPC_TYPE_BASE > _IO_MAX, "application message types must not overlap system messages");
 
@@ -49,8 +54,11 @@ int qp_ipc_server_chid(const qp_ipc_server_t *srv)
     return srv ? srv->attach->chid : -1;
 }
 
-int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_event_t *ev)
+int qp_ipc_server_receive_for(qp_ipc_server_t *srv, void *buf, size_t cap,
+                              qp_ipc_event_t *ev, uint64_t timeout_ns)
 {
+    if (srv == NULL || buf == NULL || ev == NULL || cap > INT64_MAX)
+        return -EINVAL;
     /* Pulses and system-message headers are small; receive them into a local
      * union so a tiny caller buffer can never truncate them. */
     union {
@@ -64,6 +72,9 @@ int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_ev
         void *dst = (cap >= sizeof(small)) ? buf : (void *)&small;
         size_t dst_cap = (cap >= sizeof(small)) ? cap : sizeof(small);
 
+        if (timeout_ns != 0 &&
+            TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &timeout_ns, NULL) == -1)
+            return -errno;
         rcvid_t rcvid = MsgReceive(srv->attach->chid, dst, dst_cap, &info);
         if (rcvid == -1) {
             if (errno == EINTR) continue;
@@ -71,7 +82,9 @@ int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_ev
         }
 
         if (rcvid == 0) { /* pulse */
-            struct _pulse *p = (struct _pulse *)dst;
+            struct _pulse pulse;
+            memcpy(&pulse, dst, sizeof pulse);
+            const struct _pulse *p = &pulse;
             if (p->code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(p->scoid); /* client went away: free its connection */
                 continue;
@@ -93,7 +106,8 @@ int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_ev
             MsgError(rcvid, EBADMSG);
             continue;
         }
-        uint16_t type = *(const uint16_t *)dst;
+        uint16_t type;
+        memcpy(&type, dst, sizeof type);
         if (type == _IO_CONNECT) { /* name_open() handshake */
             MsgReply(rcvid, EOK, NULL, 0);
             continue;
@@ -103,6 +117,10 @@ int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_ev
             continue;
         }
         if (full > (int64_t)cap || got > (int64_t)cap) { /* bigger than the caller's buffer: refuse, don't truncate */
+            MsgError(rcvid, EMSGSIZE);
+            continue;
+        }
+        if (got != full) {
             MsgError(rcvid, EMSGSIZE);
             continue;
         }
@@ -141,8 +159,8 @@ int qp_ipc_disconnect(int coid)
 
 long qp_ipc_call(int coid, const void *req, size_t req_len, void *rsp, size_t rsp_cap)
 {
-    long rc = MsgSend_r(coid, req, req_len, rsp, rsp_cap);
-    return rc; /* status from MsgReply(), or -errno (MsgSend_r doesn't touch errno) */
+    long rc = MsgSend(coid, req, req_len, rsp, rsp_cap);
+    return rc == -1 ? -errno : rc;
 }
 
 int qp_ipc_pulse(int coid, int priority, int code, long value)
@@ -160,9 +178,10 @@ qp_ipc_server_t *qp_ipc_server_create(const char *name, int *err)
 }
 void qp_ipc_server_destroy(qp_ipc_server_t *srv) { (void)srv; }
 int qp_ipc_server_chid(const qp_ipc_server_t *srv) { (void)srv; return -1; }
-int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_event_t *ev)
+int qp_ipc_server_receive_for(qp_ipc_server_t *srv, void *buf, size_t cap,
+                              qp_ipc_event_t *ev, uint64_t timeout_ns)
 {
-    (void)srv; (void)buf; (void)cap; (void)ev;
+    (void)srv; (void)buf; (void)cap; (void)ev; (void)timeout_ns;
     return -ENOSYS;
 }
 int qp_ipc_reply(long rcvid, long status, const void *buf, size_t len)
@@ -185,3 +204,36 @@ int qp_ipc_pulse(int coid, int priority, int code, long value)
 }
 
 #endif /* __QNXNTO__ */
+
+int qp_ipc_server_receive(qp_ipc_server_t *srv, void *buf, size_t cap, qp_ipc_event_t *ev)
+{
+    return qp_ipc_server_receive_for(srv, buf, cap, ev, 0);
+}
+
+int qp_ipc_send_sensor_frame(int coid, const sensor_frame_t *frame, sensor_frame_t *reply)
+{
+    if (frame == NULL)
+        return -EINVAL;
+    const qp_ipc_hdr_t header = {QP_IPC_TYPE_SENSOR_FRAME, 0, sizeof *frame};
+    unsigned char request[sizeof header + sizeof *frame];
+    memcpy(request, &header, sizeof header);
+    memcpy(request + sizeof header, frame, sizeof *frame);
+    long rc = qp_ipc_call(coid, request, sizeof request, reply, reply ? sizeof *reply : 0);
+    if (rc < 0)
+        return (int)rc;
+    return rc == (reply ? (long)sizeof *reply : 0) ? 0 : -EBADMSG;
+}
+
+int qp_ipc_decode_sensor_frame(const void *buf, size_t len, sensor_frame_t *frame)
+{
+    if (buf == NULL || frame == NULL)
+        return -EINVAL;
+    qp_ipc_hdr_t header;
+    if (len != sizeof header + sizeof *frame)
+        return -EMSGSIZE;
+    memcpy(&header, buf, sizeof header);
+    if (header.type != QP_IPC_TYPE_SENSOR_FRAME || header.flags != 0 || header.len != sizeof *frame)
+        return -EBADMSG;
+    memcpy(frame, (const unsigned char *)buf + sizeof header, sizeof *frame);
+    return 0;
+}

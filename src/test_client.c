@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * test_client.c - Standalone POSIX test client for /dev/sensor0
  *
@@ -24,6 +25,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <devctl.h>
+#include <time.h>
 #include <sys/types.h>
 
 #include "ipc_contract.h"
@@ -63,7 +65,7 @@ int main(int argc, char *argv[])
         /* Validate rate: must be a number 1-1000 */
         char *endp;
         long val = strtol(rate_arg, &endp, 10);
-        if (*endp != '\0' || val < 1 || val > 1000) {
+        if (endp == rate_arg || *endp != '\0' || val < 1 || val > 1000) {
             fprintf(stderr, "ERROR: RATE must be an integer in [1..1000]\n");
             show_usage(argv[0]);
             return 1;
@@ -99,16 +101,18 @@ int main(int argc, char *argv[])
 
     for (i = 0; i < nframes; i++) {
         /* Read one sensor_frame_t (blocking, since O_NONBLOCK not set) */
-        nbytes = read(fd, &frame, sizeof(sensor_frame_t));
+        do {
+            nbytes = read(fd, &frame, sizeof frame);
+        } while (nbytes == -1 && errno == EINTR);
 
         if (nbytes <= 0) {
             fprintf(stderr, "Frame %d: read error or EOF: %s\n",
-                    i, strerror(errno));
+                    i, nbytes == 0 ? "unexpected EOF" : strerror(errno));
             failures++;
             break;
         }
 
-        if (nbytes != sizeof(sensor_frame_t)) {
+        if (nbytes != (ssize_t)sizeof frame) {
             fprintf(stderr, "Frame %d: short read (%zd != %zu bytes)\n",
                     i, nbytes, sizeof(sensor_frame_t));
             failures++;
@@ -132,7 +136,8 @@ int main(int argc, char *argv[])
                frame.status_flags);
 
         /* Brief pause to avoid flooding output if rate is very high */
-        usleep(20000); /* 20 ms */
+        const struct timespec delay = {0, 20000000}; /* 20 ms */
+        (void)nanosleep(&delay, NULL);
     }
 
     /* ---- Query DCMD_SENSOR_GET_STATUS ---- */
@@ -149,7 +154,7 @@ int main(int argc, char *argv[])
                (unsigned long long)status.total_samples);
         printf("  overrun_count:     %u\n", status.overrun_count);
         printf("  active_mode:       %u (0=simulated, 1=hardware)\n",
-               status.active_mode);
+               (unsigned int)status.active_mode);
         if (status.sample_rate_hz != rate) {
             fprintf(stderr, "ERROR: status reports %u Hz, expected %u Hz\n",
                     status.sample_rate_hz, rate);

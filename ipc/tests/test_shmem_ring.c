@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * test_shmem_ring.c - tests for the zero-copy shared-memory ring (Member 1).
  * Runs on any POSIX host; on QNX the cross-process test uses pulse wakeups.
@@ -13,12 +14,14 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -179,10 +182,16 @@ static void test_reader_rejects_bad_headers(void)
     qp_shmring_close(w, 1);
 }
 
+static void pause_ns(long ns)
+{
+    const struct timespec delay = {0, ns};
+    (void)nanosleep(&delay, NULL);
+}
+
 static void *waiter(void *arg)
 {
     qp_shmring_t *r = arg;
-    long rc = qp_shmring_wait(r);
+    long rc = qp_shmring_wait_for(r, 5000);
     return (void *)rc;
 }
 
@@ -200,11 +209,13 @@ static void test_wake_interrupts_wait(void)
     char svc[48];
     snprintf(svc, sizeof svc, "qpulse_test_wake_%d", (int)getpid());
     CHECK(qp_shmring_reader_listen(r, svc) == 0);
-    CHECK(qp_shmring_writer_connect(w, svc, -1) == 0);
-
+    CHECK(qp_shmring_wait_for(r, 0) == -ETIMEDOUT);
     pthread_t t;
-    pthread_create(&t, NULL, waiter, r);
-    usleep(50000); /* let it block */
+    int thread_error = pthread_create(&t, NULL, waiter, r);
+    CHECK(thread_error == 0);
+    if (thread_error != 0) { qp_shmring_close(r, 0); qp_shmring_close(w, 1); return; }
+    CHECK(qp_shmring_writer_connect(w, svc, -1) == 0);
+    pause_ns(50000000); /* let it block */
     CHECK(qp_shmring_wake(w) == 0);
     void *ret = NULL;
     pthread_join(t, &ret);
@@ -235,13 +246,15 @@ static void test_cross_process_stream(void)
 
     fflush(NULL); /* don't duplicate buffered output into the child */
     pid_t pid = fork();
+    CHECK(pid != -1);
+    if (pid == -1) { qp_shmring_close(ring, 1); return; }
     if (pid == 0) { /* writer process */
         qp_shmring_t *w = qp_shmring_open(g_name, &err);
         if (!w) _exit(10);
         int rc = -1;
         for (int i = 0; i < 400 && rc < 0; i++) {
             rc = qp_shmring_writer_connect(w, svc, -1);
-            if (rc < 0) usleep(5000);
+            if (rc < 0) pause_ns(5000000);
         }
         if (rc < 0) _exit(11);
         for (uint64_t s = 1; s <= N; s++) {
@@ -259,7 +272,7 @@ static void test_cross_process_stream(void)
     CHECK(qp_shmring_reader_listen(ring, svc) == 0);
     uint64_t expect = 1, bad = 0;
     while (expect <= N) {
-        int wr = qp_shmring_wait(ring);
+        int wr = qp_shmring_wait_for(ring, 5000);
         if (wr < 0) {
             bad++;
             break;
@@ -273,8 +286,9 @@ static void test_cross_process_stream(void)
             expect++;
         }
     }
+    if (expect <= N) (void)kill(pid, SIGKILL);
     int status = 0;
-    waitpid(pid, &status, 0);
+    CHECK(waitpid(pid, &status, 0) == pid);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     CHECK(bad == 0);
     CHECK(expect == N + 1);

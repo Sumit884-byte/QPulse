@@ -118,7 +118,7 @@ But this will break the moment E2 bridges E1's resmgr to E3's middleware:
 | Include guard | `QPULSE_IPC_CONTRACT_H` | `QPULSE_IPC_CONTRACT_H` — **same** |
 | Device path | `DCMD_DEVICE_PATH` | `QP_DEVICE_PATH` |
 | Data-ready pulse | `PULSE_RING_DATA_READY` = MIN+**2** | `QP_PULSE_DATA_READY` = MIN+**0** |
-| Payload | `sensor_frame_t` (72 B) | `qp_sensor_sample_t` (16 B) |
+| Payload | `sensor_frame_t` (48 B by ABI) | `qp_sensor_sample_t` (16 B) |
 | Version macro | `QP_CONTRACT_VERSION 1u` | `QP_CONTRACT_VERSION 1u` — **same** |
 
 Two headers with the same guard and the same version number: whichever is included

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * shmem_ring.c - zero-copy SPSC ring in POSIX shared memory with QNX pulse
  * wakeups (Member 1, Feature A). See shmem_ring.h for the API contract.
@@ -22,7 +23,10 @@
 #include <time.h>
 #include <unistd.h>
 
-_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "64-bit atomics must be lock-free to live in shared memory");
+_Static_assert(_Generic((uint64_t)0, unsigned long: ATOMIC_LONG_LOCK_FREE,
+                        unsigned long long: ATOMIC_LLONG_LOCK_FREE) == 2,
+               "64-bit ring counters must be lock-free");
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "32-bit ring flags must be lock-free");
 
 #define CACHELINE 64u
 
@@ -53,6 +57,8 @@ struct qp_shmring {
     unsigned char *slots;
     size_t map_len;
     size_t stride;
+    uint32_t slot_count;
+    uint32_t slot_size;
     int reserved;           /* writer: a slot is reserved, awaiting commit */
     int corrupt;            /* reader: header failed a consistency check   */
     qp_ipc_server_t *srv;   /* reader: pulse channel                       */
@@ -73,12 +79,12 @@ static int is_pow2(uint32_t v) { return v && !(v & (v - 1)); }
 
 static slot_header_t *slot_at(qp_shmring_t *r, uint64_t index)
 {
-    return (slot_header_t *)(r->slots + (size_t)(index & (r->hdr->slot_count - 1)) * r->stride);
+    return (slot_header_t *)(r->slots + (size_t)(index & (r->slot_count - 1)) * r->stride);
 }
 
 static qp_shmring_t *alloc_handle(const char *name, int *err)
 {
-    if (!name || name[0] != '/' || strlen(name) >= sizeof(((qp_shmring_t *)0)->name)) {
+    if (!name || name[0] != '/' || name[1] == '\0' || strchr(name + 1, '/') || strlen(name) >= sizeof(((qp_shmring_t *)0)->name)) {
         if (err) *err = EINVAL;
         return NULL;
     }
@@ -107,7 +113,9 @@ qp_shmring_t *qp_shmring_create(const qp_shmring_config_t *cfg, int *err)
     int fd = shm_open(cfg->name, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (fd == -1) goto fail_errno;
 
-    r->stride = slot_stride(cfg->slot_size);
+    r->slot_count = cfg->slot_count;
+    r->slot_size = cfg->slot_size;
+    r->stride = slot_stride(r->slot_size);
     r->map_len = header_bytes() + r->stride * cfg->slot_count;
     if (ftruncate(fd, (off_t)r->map_len) == -1) {
         int e = errno;
@@ -117,7 +125,9 @@ qp_shmring_t *qp_shmring_create(const qp_shmring_config_t *cfg, int *err)
         goto fail_errno;
     }
     void *base = mmap(NULL, r->map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int map_error = errno;
     close(fd);
+    errno = map_error;
     if (base == MAP_FAILED) {
         int e = errno;
         shm_unlink(cfg->name);
@@ -162,14 +172,23 @@ qp_shmring_t *qp_shmring_open(const char *name, int *err)
         errno = e;
         goto fail_errno;
     }
-    if ((size_t)st.st_size < header_bytes()) {
+    if (st.st_size < (off_t)header_bytes()) {
         close(fd);
         errno = EAGAIN; /* creator hasn't sized it yet, or not a ring */
         goto fail_errno;
     }
+#if UINTMAX_MAX > SIZE_MAX
+    if ((uintmax_t)st.st_size > SIZE_MAX) {
+        close(fd);
+        errno = EOVERFLOW;
+        goto fail_errno;
+    }
+#endif
     r->map_len = (size_t)st.st_size;
     void *base = mmap(NULL, r->map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int map_error = errno;
     close(fd);
+    errno = map_error;
     if (base == MAP_FAILED) goto fail_errno;
     r->hdr = base;
     r->slots = (unsigned char *)base + header_bytes();
@@ -186,6 +205,8 @@ qp_shmring_t *qp_shmring_open(const char *name, int *err)
         errno = EPROTO;
         goto fail_unmap;
     }
+    r->slot_count = count;
+    r->slot_size = size;
     r->stride = slot_stride(size);
     /* The object may be larger than requested (some systems round shm sizes up
      * to a page), but never smaller, and the header's own arithmetic must agree. */
@@ -195,8 +216,11 @@ qp_shmring_t *qp_shmring_open(const char *name, int *err)
     }
     return r;
 
-fail_unmap:
+fail_unmap: {
+    int e = errno;
     munmap(base, r->map_len);
+    errno = e;
+}
 fail_errno:
     if (err) *err = errno;
     free(r);
@@ -226,9 +250,10 @@ static void send_pulse(qp_shmring_t *r)
 
 void *qp_shmring_reserve(qp_shmring_t *r)
 {
+    if (r->reserved) return NULL;
     const uint64_t tail = atomic_load_explicit(&r->hdr->tail, memory_order_relaxed);
     const uint64_t head = atomic_load_explicit(&r->hdr->head, memory_order_acquire);
-    if (tail - head >= r->hdr->slot_count) {
+    if (tail - head >= r->slot_count) {
         atomic_fetch_add_explicit(&r->hdr->dropped, 1, memory_order_relaxed);
         return NULL;
     }
@@ -238,7 +263,7 @@ void *qp_shmring_reserve(qp_shmring_t *r)
 
 int qp_shmring_commit(qp_shmring_t *r, uint32_t len)
 {
-    if (!r->reserved || len > r->hdr->slot_size) return -EINVAL;
+    if (!r->reserved || len > r->slot_size) return -EINVAL;
     const uint64_t tail = atomic_load_explicit(&r->hdr->tail, memory_order_relaxed);
     slot_header_t *s = slot_at(r, tail);
     s->len = len;
@@ -255,10 +280,10 @@ int qp_shmring_commit(qp_shmring_t *r, uint32_t len)
 
 int qp_shmring_write(qp_shmring_t *r, const void *data, uint32_t len)
 {
-    if (len > r->hdr->slot_size) return -EINVAL;
+    if (len > r->slot_size || (len != 0 && data == NULL)) return -EINVAL;
     void *dst = qp_shmring_reserve(r);
     if (!dst) return -ENOBUFS;
-    memcpy(dst, data, len);
+    if (len != 0) memcpy(dst, data, len);
     return qp_shmring_commit(r, len);
 }
 
@@ -277,16 +302,17 @@ const void *qp_shmring_peek(qp_shmring_t *r, uint32_t *len, uint64_t *seq)
     const uint64_t head = atomic_load_explicit(&r->hdr->head, memory_order_relaxed);
     const uint64_t tail = atomic_load_explicit(&r->hdr->tail, memory_order_acquire);
     if (head == tail) return NULL;
-    if (tail - head > r->hdr->slot_count) { /* impossible for a healthy writer */
+    if (tail - head > r->slot_count) { /* impossible for a healthy writer */
         r->corrupt = 1;
         return NULL;
     }
     const slot_header_t *s = slot_at(r, head);
-    if (s->len > r->hdr->slot_size) { /* never hand out bytes past the slot */
+    const uint32_t slot_len = s->len;
+    if (slot_len > r->slot_size) { /* never hand out bytes past the slot */
         r->corrupt = 1;
         return NULL;
     }
-    if (len) *len = s->len;
+    if (len) *len = slot_len;
     if (seq) *seq = s->seq;
     return (const unsigned char *)s + sizeof(slot_header_t);
 }
@@ -304,32 +330,57 @@ static void short_sleep(void)
     nanosleep(&ts, NULL);
 }
 
-int qp_shmring_wait(qp_shmring_t *r)
+static int wait_for_data(qp_shmring_t *r, int timed, unsigned timeout_ms)
 {
+    /* The pulse is a hint; a bounded receive recovers from a failed send. */
+    const uint64_t interval = UINT64_C(10000000);
+    struct timespec start = {0};
+    if (timed && clock_gettime(CLOCK_MONOTONIC, &start) == -1) return -errno;
     for (unsigned spins = 0;; ++spins) {
         if (r->corrupt) return -EPROTO;
         atomic_store_explicit(&r->hdr->signalled, 0, memory_order_release);
         atomic_thread_fence(memory_order_seq_cst);
-        if (qp_shmring_used(r) > 0) return 1;
+        const uint64_t used = qp_shmring_used(r);
+        if (used > r->slot_count) return -EPROTO;
+        if (used != 0) return 1;
         if (atomic_exchange_explicit(&r->hdr->wake_req, 0, memory_order_acq_rel)) return 0;
 
-        if (r->srv) { /* QNX: sleep in the kernel until the writer pulses us */
+        uint64_t delay = interval;
+        if (timed) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) return -errno;
+            uint64_t elapsed = ((uint64_t)now.tv_sec - (uint64_t)start.tv_sec) * UINT64_C(1000000000)
+                               + (uint64_t)now.tv_nsec - (uint64_t)start.tv_nsec;
+            uint64_t budget = (uint64_t)timeout_ms * UINT64_C(1000000);
+            if (elapsed >= budget) return -ETIMEDOUT;
+            if (budget - elapsed < interval) delay = budget - elapsed;
+        }
+        if (r->srv) {
             unsigned char buf[64];
             qp_ipc_event_t ev;
-            int rc = qp_ipc_server_receive(r->srv, buf, sizeof buf, &ev);
+            int rc = qp_ipc_server_receive_for(r->srv, buf, sizeof buf, &ev, delay);
+            if (rc == -ETIMEDOUT) continue;
             if (rc < 0) return rc;
             if (ev.kind == QP_IPC_EV_MESSAGE) qp_ipc_reply_error(ev.rcvid, ENOSYS);
             continue;
         }
-        /* Host fallback: spin briefly, then sleep in short steps. */
+        /* A host without QNX pulses uses the same ring with polling. */
         if (spins < 2000) sched_yield();
         else short_sleep();
     }
 }
 
+int qp_shmring_wait(qp_shmring_t *r) { return wait_for_data(r, 0, 0); }
+
+int qp_shmring_wait_for(qp_shmring_t *r, unsigned timeout_ms)
+{
+    return wait_for_data(r, 1, timeout_ms);
+}
+
 int qp_shmring_reader_listen(qp_shmring_t *r, const char *service_name)
 {
 #ifdef __QNXNTO__
+    if (r->srv != NULL) return -EALREADY;
     int err = 0;
     r->srv = qp_ipc_server_create(service_name, &err);
     return r->srv ? 0 : -err;
@@ -343,6 +394,7 @@ int qp_shmring_reader_listen(qp_shmring_t *r, const char *service_name)
 int qp_shmring_writer_connect(qp_shmring_t *r, const char *service_name, int pulse_priority)
 {
 #ifdef __QNXNTO__
+    if (r->coid >= 0) return -EALREADY;
     int coid = qp_ipc_connect(service_name);
     if (coid < 0) return coid;
     r->coid = coid;
@@ -358,8 +410,8 @@ int qp_shmring_writer_connect(qp_shmring_t *r, const char *service_name, int pul
 
 /* ------------------------------------------------------------ introspection */
 
-uint32_t qp_shmring_slot_size(const qp_shmring_t *r) { return r->hdr->slot_size; }
-uint32_t qp_shmring_slot_count(const qp_shmring_t *r) { return r->hdr->slot_count; }
+uint32_t qp_shmring_slot_size(const qp_shmring_t *r) { return r->slot_size; }
+uint32_t qp_shmring_slot_count(const qp_shmring_t *r) { return r->slot_count; }
 
 uint64_t qp_shmring_used(const qp_shmring_t *r)
 {
