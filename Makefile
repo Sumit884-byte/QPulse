@@ -1,63 +1,73 @@
-#
-# Makefile - QNX SDP 8.0 sensor pipeline build
-#
-# Targets:
-#   make            - build sensor_resmgr and test_client (VARIANT=gcc_ntox86_64)
-#   make VARIANT=gcc_ntoaarch64le - cross-build for aarch64le
-#   make clean       - remove all binaries and objects
-#   make net-rebinder - build + run the network re-binder test (POSIX host)
-#   make nto-compat  - run the Rust nto_compat tests (needs cargo)
-#
-
+# QNX SDP 8.0 sensor pipeline. Set BINDIR to keep variant outputs separate.
 VARIANT ?= gcc_ntox86_64
+BINDIR ?= bin
+QCC ?= qcc
+RUNNER ?=
 
-# Derive compiler and flags from variant
-ifeq ($(VARIANT), gcc_ntox86_64)
-  QCC          = qcc
-  QCC_FLAGS    = -Vgcc_ntox86_64
-else ifeq ($(VARIANT), gcc_ntoaarch64le)
-  QCC          = qcc
-  QCC_FLAGS    = -Vgcc_ntoaarch64le
-else
+ifeq ($(filter $(VARIANT),gcc_ntox86_64 gcc_ntoaarch64le),)
   $(error Unknown VARIANT=$(VARIANT). Use gcc_ntox86_64 or gcc_ntoaarch64le.)
 endif
-QCC_FLAGS += -std=c11 -D_QNX_SOURCE -Wall -Wextra -O2 -Iinclude
+ifneq ($(filter default undefined,$(origin CC)),)
+  CC := $(QCC)
+endif
+QNX_FLAGS = $(if $(filter $(QCC) qcc qcc.exe,$(firstword $(CC)) $(notdir $(firstword $(CC)))),-V$(VARIANT) -D_QNX_SOURCE)
+CFLAGS ?= -O2 -Wall -Wextra
+# Append required include paths even when CFLAGS is provided on the command line.
+override CFLAGS += -std=c11 -Iinclude -Iipc/include
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L
 
-# Target binaries
-TARGETS = bin/sensor_resmgr bin/test_client
+PROGRAMS := sensor_resmgr test_client safety_manifest ipc_benchmark
+TARGETS := $(addprefix $(BINDIR)/,$(PROGRAMS))
+IPC_SRC := src/ipc_channel.c src/shmem_ring.c
+IPC_HDR := include/ipc_channel.h ipc/include/qpulse/ipc_channel.h ipc/include/qpulse/shmem_ring.h
+VARIANT_STAMP := $(BINDIR)/.variant-$(VARIANT)
 
+.PHONY: all $(PROGRAMS) manifest test clean net-rebinder nto-compat
 all: $(TARGETS)
 
-sensor_resmgr: bin/sensor_resmgr
-test_client: bin/test_client
+$(PROGRAMS): %: $(BINDIR)/%
 
-bin/sensor_resmgr: src/sensor_resmgr.c include/ipc_contract.h
-	@mkdir -p bin
-	$(QCC) $(QCC_FLAGS) -o $@ src/sensor_resmgr.c -lm
+$(BINDIR):
+	@mkdir -p "$@"
 
-bin/test_client: src/test_client.c include/ipc_contract.h
-	@mkdir -p bin
-	$(QCC) $(QCC_FLAGS) -o $@ src/test_client.c
+# Rebuild outputs if the selected QNX variant changes in this directory.
+$(VARIANT_STAMP): | $(BINDIR)
+	@rm -f "$(BINDIR)/.variant-gcc_ntox86_64" "$(BINDIR)/.variant-gcc_ntoaarch64le"
+	@touch "$@"
 
-# ---- Member 2: dynamic network re-binder (Feature B) ----
-# POSIX only: Windows/MinGW has no <ifaddrs.h>, so run this on Linux/WSL/QNX.
-NET_CC     ?= cc
-NET_CFLAGS  = -std=c11 -Wall -Wextra -O2
-NET_SRC     = net/src/net_rebinder.c net/tests/test_net_rebinder.c
+$(BINDIR)/sensor_resmgr: private LDLIBS += -lm
+$(BINDIR)/safety_manifest: include/safety_manifest.h
+$(BINDIR)/ipc_benchmark: private LDLIBS += $(if $(QNX_FLAGS),-lsocket)
+$(BINDIR)/ipc_benchmark: $(IPC_SRC) $(IPC_HDR)
 
-net-rebinder: hostbuild
+# Each target is the file that the compiler actually writes; library sources
+# are only linked into the benchmark, not treated as standalone executables.
+$(TARGETS): $(BINDIR)/%: src/%.c include/ipc_contract.h Makefile $(VARIANT_STAMP)
+	$(CC) $(QNX_FLAGS) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o "$@" $(filter %.c,$^) $(LDLIBS)
+
+# Run on the target (sensor_resmgr must already be up for test), with RUNNER,
+# or build manifest alone with a native POSIX CC and a separate BINDIR.
+manifest: $(BINDIR)/safety_manifest
+	$(RUNNER) "$(abspath $<)" --emit-safety-manifest
+
+test: $(BINDIR)/test_client
+	$(RUNNER) "$(abspath $<)"
+
+# Member 2: POSIX dynamic network re-binder test.
+NET_CC ?= cc
+NET_CFLAGS ?= -std=c11 -Wall -Wextra -O2
+NET_SRC := net/src/net_rebinder.c net/tests/test_net_rebinder.c
+net-rebinder: | hostbuild
 	$(NET_CC) $(NET_CFLAGS) -I net/include $(NET_SRC) -o hostbuild/test_net_rebinder -lpthread
 	./hostbuild/test_net_rebinder
 
+ifneq ($(BINDIR),hostbuild)
 hostbuild:
-	@mkdir -p hostbuild
+	@mkdir -p "$@"
+endif
 
-# ---- Member 2: Rust/Tokio QNX compatibility shim (Feature C) ----
 nto-compat:
 	cd net && cargo test --features tokio-runtime
 
 clean:
-	rm -f bin/sensor_resmgr bin/test_client hostbuild/test_net_rebinder
-	@echo "Cleaned build artifacts."
-
-.PHONY: all sensor_resmgr test_client net-rebinder nto-compat clean
+	rm -f $(TARGETS) $(addsuffix .exe,$(TARGETS)) "$(BINDIR)/.variant-gcc_ntox86_64" "$(BINDIR)/.variant-gcc_ntoaarch64le" hostbuild/test_net_rebinder
