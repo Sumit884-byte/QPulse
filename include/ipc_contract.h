@@ -1,7 +1,7 @@
 /*
  * ipc_contract.h - shared IPC contract for QNX SDP 8.0 pipeline (all four engineers).
  *
- * Status: FROZEN v1 - Engineer 1 (Resource Manager & Device Layer)
+ * Status: FROZEN v2 - Engineer 1 (Resource Manager & Device Layer)
  *          Engineer 2 (IPC Server), Engineer 3 (Middleware), Engineer 4 (Test/Bench)
  *          Any change bumps QP_CONTRACT_VERSION and needs sign-off from all owners.
  *
@@ -14,6 +14,7 @@
 
 /* QNX Neutrino detection */
 #ifdef __QNXNTO__
+#include <devctl.h>
 #include <sys/neutrino.h> /* _PULSE_CODE_MINAVAIL / _PULSE_CODE_MAXAVAIL */
 #else
 /* Host builds only: values mirror <sys/neutrino.h> so code compiles off-target. */
@@ -52,9 +53,7 @@ extern "C" {
 #define PULSE_EMERGENCY_STOP (_PULSE_CODE_MINAVAIL + 3)
 
 /* ====================================================================== */
-/* Custom devctl() Commands (class _DCMD_MISC)                           */
-/* QNX direction macros: __DIOT = data TO the device (client -> driver),  */
-/* __DIOF = data FROM the device (driver -> client), __DION = no data.    */
+/* Custom devctl() Commands (_DCMD_MISC): __DIOT to driver, __DIOF from driver. */
 /* ====================================================================== */
 /* Sampling rate control: takes uint32_t sampling frequency in Hz (1-1000)*/
 #define DCMD_SENSOR_SET_RATE __DIOT(_DCMD_MISC, 1, uint32_t)
@@ -74,7 +73,7 @@ typedef struct {
 #define DCMD_SENSOR_RESET_STATS __DION(_DCMD_MISC, 3)
 
 /* ====================================================================== */
-/* Packed Data Frame Struct (sensor_frame_t)                            */
+/* Fixed-layout Data Frame Struct (sensor_frame_t)                      */
 /* ====================================================================== */
 /* One frame of 6-axis IMU + temperature, produced by E1 (resmgr) and
    consumed by E2/E3/E4 via read()/devctl(). Timestamp via ClockCycles(). */
@@ -92,17 +91,16 @@ typedef struct sensor_frame {
 /* ====================================================================== */
 
 /* Verify pulse codes are within user range (host-build safe) */
-#if defined(__QNXNTO__)
-#if PULSE_EMERGENCY_STOP > _PULSE_CODE_MAXAVAIL
-#error "PULSE_EMERGENCY_STEPOUT OF USER RANGE"
-#endif
+#if PULSE_SENSOR_TIMER_TICK < _PULSE_CODE_MINAVAIL || PULSE_EMERGENCY_STOP > _PULSE_CODE_MAXAVAIL
+#error "Sensor pulse codes are outside the user range"
 #endif
 
-/* Verify struct size is as expected (adjust if padding changes).
- * 8 + 8 + 3*4 + 3*4 + 4 + 4 = 48 bytes, no padding. The original value (72)
- * could never hold, so every file including this header failed to compile.
- * Fixed by Member 1 (IPC); needs team sign-off per the contract rules. */
-typedef char assert_sensor_frame_size[(sizeof(sensor_frame_t) == 48) ? 1 : -1];
+/* The same wire layout is required in C11 and C++ consumers. */
+#ifdef __cplusplus
+static_assert(sizeof(sensor_frame_t) == 48, "sensor_frame_t must be 48 bytes");
+#else
+_Static_assert(sizeof(sensor_frame_t) == 48, "sensor_frame_t must be 48 bytes");
+#endif
 
 /* Verify devctl command codes are valid */
 #if defined(__QNXNTO__)

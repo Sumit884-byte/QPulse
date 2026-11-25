@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * sensor_resmgr.c - QNX Neutrino 8.0 resource manager for /dev/sensor0
  *
@@ -33,9 +34,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <devctl.h>
-#include <sys/dispatch.h>
 #include <sys/iofunc.h>
+#include <sys/dispatch.h>
 #include <sys/neutrino.h>
+#include <sys/stat.h>
 
 #include "ipc_contract.h"
 
@@ -123,8 +125,10 @@ static void produce_frame(void)
 
 static int reply_frame(rcvid_t rcvid)
 {
-    latest_was_read = 1;
-    return MsgReply(rcvid, (long)sizeof latest, &latest, sizeof latest);
+    int status = MsgReply(rcvid, (long)sizeof latest, &latest, sizeof latest);
+    if (status == EOK)
+        latest_was_read = 1;
+    return status;
 }
 
 static int set_rate(uint32_t hz)
@@ -173,7 +177,12 @@ static int sensor_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
         return status;
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
         return ENOSYS;
-    if (_IO_READ_GET_NBYTES(msg) < sizeof(sensor_frame_t))
+    const int64_t requested = (int64_t)_IO_READ_GET_NBYTES(msg);
+    if (requested == 0) {
+        _IO_SET_READ_NBYTES(ctp, 0);
+        return EOK;
+    }
+    if (requested < (int64_t)sizeof(sensor_frame_t))
         return EINVAL; /* frames are never split */
 
     if (nonblock) {
@@ -191,14 +200,17 @@ static int sensor_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
 /* A reader blocked in read() was signalled or timed out: release it. */
 static int sensor_unblock(resmgr_context_t *ctp, io_pulse_t *msg, RESMGR_OCB_T *ocb)
 {
+    struct _msg_info info;
     int status = iofunc_unblock_default(ctp, msg, ocb);
 
     if (status != _RESMGR_DEFAULT)
         return status;
+    if (MsgInfo(ctp->rcvid, &info) == -1 || !(info.flags & _NTO_MI_UNBLOCK_REQ))
+        return _RESMGR_NOREPLY;
     for (int i = 0; i < nwaiters; i++) {
         if (waiters[i] == ctp->rcvid) {
             waiters[i] = waiters[--nwaiters];
-            MsgError(ctp->rcvid, EINTR);
+            MsgError(ctp->rcvid, -1); /* kernel chooses EINTR or ETIMEDOUT */
             break;
         }
     }
@@ -248,17 +260,21 @@ static int sensor_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
 
 static int sensor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 {
-    void   *data = _DEVCTL_DATA(msg->i);
+    struct _io_devctl_reply *reply = (struct _io_devctl_reply *)ctp->msg;
     size_t  out  = 0;
     int     status;
 
+    if ((int64_t)ctp->size < (int64_t)sizeof(msg->i))
+        return EBADMSG;
     if ((status = iofunc_devctl_default(ctp, msg, ocb)) != _RESMGR_DEFAULT)
         return status;
 
     switch (msg->i.dcmd) {
     case DCMD_SENSOR_SET_RATE: {
         uint32_t hz;
-        if (msg->i.nbytes < sizeof hz ||
+        if (!(ocb->ioflag & _IO_FLAG_WR))
+            return EBADF;
+        if ((size_t)ctp->size - sizeof msg->i < sizeof hz ||
             resmgr_msgget(ctp, &hz, sizeof hz, sizeof(msg->i)) != (ssize_t)sizeof hz)
             return EINVAL;
         if ((status = set_rate(hz)) != EOK)
@@ -267,18 +283,22 @@ static int sensor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
     }
     case DCMD_SENSOR_GET_STATUS: {
         sensor_status_t st;
-        if (msg->i.nbytes < sizeof st)
+        if (!(ocb->ioflag & _IO_FLAG_RD))
+            return EBADF;
+        if (ctp->info.dstmsglen < (int64_t)(sizeof *reply + sizeof st))
             return EINVAL;
         memset(&st, 0, sizeof st);
         st.sample_rate_hz = sample_rate_hz;
         st.total_samples  = total_samples;
         st.overrun_count  = overrun_count;
         st.active_mode    = (uint8_t)ACTIVE_MODE;
-        memcpy(data, &st, sizeof st);
+        memcpy(_IO_OUTPUT_PAYLOAD(*reply), &st, sizeof st);
         out = sizeof st;
         break;
     }
     case DCMD_SENSOR_RESET_STATS:
+        if (!(ocb->ioflag & _IO_FLAG_WR))
+            return EBADF;
         total_samples = 0;
         overrun_count = 0;
         break;
@@ -286,9 +306,9 @@ static int sensor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
         return ENOTTY;
     }
 
-    memset(&msg->o, 0, sizeof msg->o);
-    msg->o.nbytes = (uint32_t)out;
-    return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + out);
+    memset(reply, 0, sizeof *reply);
+    reply->nbytes = (uint32_t)out;
+    return _RESMGR_PTR(ctp, reply, sizeof *reply + out);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -309,14 +329,22 @@ static int die(const char *what)
 
 int main(int argc, char *argv[])
 {
-    dispatch_t         *dpp;
-    dispatch_context_t *ctp;
-    resmgr_attr_t       rattr;
-    struct sigevent     ev;
-    struct sigaction    sa;
-    int                 id, coid;
+    dispatch_t *dpp;
+    dispatch_context_t *ctp = NULL;
+    resmgr_attr_t rattr;
+    struct sigevent ev;
+    struct sigaction sa;
+    int id = -1, coid = -1, timer_created = 0, result = 1;
+    const char *error = NULL;
+    long rate = RATE_DEFAULT_HZ;
 
-    if (argc > 2 || (argc == 2 && (atoi(argv[1]) < (int)RATE_MIN_HZ || atoi(argv[1]) > (int)RATE_MAX_HZ))) {
+    if (argc == 2) {
+        char *end;
+        rate = strtol(argv[1], &end, 10);
+        if (end == argv[1] || *end != '\0')
+            rate = 0;
+    }
+    if (argc > 2 || rate < (long)RATE_MIN_HZ || rate > (long)RATE_MAX_HZ) {
         fprintf(stderr, "usage: %s [rate_hz 1-1000]\n", argv[0]);
         return 2;
     }
@@ -325,8 +353,8 @@ int main(int argc, char *argv[])
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
+    if (sigaction(SIGINT, &sa, NULL) == -1 || sigaction(SIGTERM, &sa, NULL) == -1)
+        return die("sigaction");
 
     if ((dpp = dispatch_create()) == NULL)
         return die("dispatch_create");
@@ -343,22 +371,34 @@ int main(int argc, char *argv[])
     rattr.msg_max_size = 2048;
     id = resmgr_attach(dpp, &rattr, DCMD_DEVICE_PATH, _FTYPE_ANY, 0,
                        &connect_funcs, &io_funcs, &dev_attr);
-    if (id == -1)
-        return die("resmgr_attach " DCMD_DEVICE_PATH);
+    if (id == -1) {
+        error = "resmgr_attach " DCMD_DEVICE_PATH;
+        goto cleanup;
+    }
 
     /* Sampling timer: pulses PULSE_SENSOR_TIMER_TICK into our own channel. */
-    if (pulse_attach(dpp, 0, PULSE_SENSOR_TIMER_TICK, tick_handler, NULL) == -1)
-        return die("pulse_attach");
-    if ((coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL)) == -1)
-        return die("message_connect");
+    if (pulse_attach(dpp, 0, PULSE_SENSOR_TIMER_TICK, tick_handler, NULL) == -1) {
+        error = "pulse_attach";
+        goto cleanup;
+    }
+    if ((coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL)) == -1) {
+        error = "message_connect";
+        goto cleanup;
+    }
     SIGEV_PULSE_INIT(&ev, coid, SIGEV_PULSE_PRIO_INHERIT, PULSE_SENSOR_TIMER_TICK, 0);
-    if (timer_create(CLOCK_MONOTONIC, &ev, &timer_id) == -1)
-        return die("timer_create");
-    if ((errno = set_rate(argc == 2 ? (uint32_t)atoi(argv[1]) : RATE_DEFAULT_HZ)) != EOK)
-        return die("timer_settime");
-
-    if ((ctp = dispatch_context_alloc(dpp)) == NULL)
-        return die("dispatch_context_alloc");
+    if (timer_create(CLOCK_MONOTONIC, &ev, &timer_id) == -1) {
+        error = "timer_create";
+        goto cleanup;
+    }
+    timer_created = 1;
+    if ((errno = set_rate((uint32_t)rate)) != EOK) {
+        error = "timer_settime";
+        goto cleanup;
+    }
+    if ((ctp = dispatch_context_alloc(dpp)) == NULL) {
+        error = "dispatch_context_alloc";
+        goto cleanup;
+    }
 
     printf("sensor_resmgr: %s ready, %u Hz (commands: START, STOP, RATE=<1-1000>)\n",
            DCMD_DEVICE_PATH, sample_rate_hz);
@@ -369,20 +409,30 @@ int main(int argc, char *argv[])
         if (got == NULL) {
             if (errno == EINTR)
                 continue;
-            die("dispatch_block");
-            break;
+            error = "dispatch_block";
+            goto cleanup;
         }
         ctp = got;
         dispatch_handler(ctp);
     }
 
-    printf("sensor_resmgr: shutting down\n");
-    timer_delete(timer_id);
+    result = 0;
+    puts("sensor_resmgr: shutting down");
+
+cleanup:
+    if (error != NULL)
+        result = die(error);
+    if (timer_created)
+        timer_delete(timer_id);
+    if (coid != -1)
+        ConnectDetach(coid);
     for (int i = 0; i < nwaiters; i++)
         MsgError(waiters[i], EIO);
     nwaiters = 0;
-    resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
-    dispatch_context_free(ctp);
+    if (id != -1)
+        resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
+    if (ctp != NULL)
+        dispatch_context_free(ctp);
     dispatch_destroy(dpp);
-    return 0;
+    return result;
 }
