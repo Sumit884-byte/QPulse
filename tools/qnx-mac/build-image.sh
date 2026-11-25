@@ -69,7 +69,8 @@ run_test test_ipc_channel qp_test_ipc_channel
 run_test ipc_benchmark qp_ipc_benchmark
 qp_sensor_resmgr 100 &
 resmgr=\$!
-sleep 1
+n=0
+while [ ! -e /dev/sensor0 ] && [ \$n -lt 20 ]; do sleep 1; n=\$((n + 1)); done # emulated boots can be slow
 run_test sensor_resmgr qp_test_client 200
 kill \$resmgr
 echo "qpulse: done"
