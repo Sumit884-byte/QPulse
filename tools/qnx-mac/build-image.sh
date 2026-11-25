@@ -27,12 +27,17 @@ done
 
 CC=(qcc -Vgcc_ntox86_64 -std=c11 -O2 -Wall -Wextra -D_QNX_SOURCE
     -I"$ROOT/include" -I"$ROOT/ipc/include")
-IPC=("$ROOT/ipc/src/ipc_channel.c" "$ROOT/ipc/src/shmem_ring.c")
-for t in tests/test_shmem_ring tests/test_ipc_channel bench/ipc_latency_bench; do
-  name="${t#*/}"
-  "${CC[@]}" "${IPC[@]}" "$ROOT/ipc/$t.c" -o "$VM/bin/qp_$name" -lsocket # sockets live in libsocket on QNX
+IPC=("$ROOT/src/ipc_channel.c" "$ROOT/src/shmem_ring.c")
+for t in ipc/tests/test_shmem_ring ipc/tests/test_ipc_channel src/ipc_benchmark; do
+  name="${t##*/}"
+  "${CC[@]}" "${IPC[@]}" "$ROOT/$t.c" -o "$VM/bin/qp_$name" -lsocket # sockets live in libsocket on QNX
   echo "build: qp_$name"
 done
+
+# Engineer 1: /dev/sensor0 resource manager and its test client.
+"${CC[@]}" "$ROOT/src/sensor_resmgr.c" -o "$VM/bin/qp_sensor_resmgr" -lm
+"${CC[@]}" "$ROOT/src/test_client.c" -o "$VM/bin/qp_test_client"
+echo "build: qp_sensor_resmgr qp_test_client"
 
 # Put the binaries into the image's /system/bin.
 : > "$VM/local/snippets/system_files.custom"
@@ -41,9 +46,9 @@ for b in "$VM"/bin/qp_*; do
 done
 
 if [[ "$SCALE" == "small" ]]; then
-  SHM_MSGS=20000; BENCH_ITERS=5000
+  SHM_MSGS=20000
 else
-  SHM_MSGS=200000; BENCH_ITERS=50000
+  SHM_MSGS=200000
 fi
 
 # Run every test at the end of boot; the host parses the console log.
@@ -61,10 +66,12 @@ run_test test_priority_fixed qp_test_priority
 run_test test_priority_inherit qp_test_priority inherit
 run_test test_shmem_ring qp_test_shmem_ring $SHM_MSGS
 run_test test_ipc_channel qp_test_ipc_channel
-run_test ipc_latency_bench qp_ipc_latency_bench --iters $BENCH_ITERS --warmup 500 --csv /data/ipc_latency_results.csv
-echo "QPULSE_CSV_BEGIN"
-cat /data/ipc_latency_results.csv
-echo "QPULSE_CSV_END"
+run_test ipc_benchmark qp_ipc_benchmark
+qp_sensor_resmgr 100 &
+resmgr=\$!
+sleep 1
+run_test sensor_resmgr qp_test_client 200
+kill \$resmgr
 echo "qpulse: done"
 EOF
 

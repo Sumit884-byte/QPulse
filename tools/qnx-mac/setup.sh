@@ -133,9 +133,6 @@ cmd_test() {
   tr -d '\r' < "$console" | awk -v dir="$RESULTS" '
     /^QPULSE_BEGIN / { name=$2; file=dir "/" name ".log"; printf "" > file; next }
     /^QPULSE_END /   { split($3, a, "="); print name, a[2] > (dir "/rc.txt"); close(file); name=""; next }
-    /^QPULSE_CSV_BEGIN/ { csv=1; next }
-    /^QPULSE_CSV_END/   { csv=0; next }
-    csv  { print > (dir "/ipc_latency_results.csv"); next }
     name { print >> file }'
 
   local failed=0 summary=()
@@ -160,7 +157,8 @@ cmd_test() {
   esac
   required test_shmem_ring
   required test_ipc_channel
-  required ipc_latency_bench
+  required ipc_benchmark
+  required sensor_resmgr
 
   echo
   log "Summary (QNX 8.0 x86_64 under QEMU)"

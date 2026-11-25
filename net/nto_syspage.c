@@ -21,7 +21,8 @@
 #include <string.h>
 #include <sys/syspage.h>
 
-/* cpuinfo_entry.name is an index into the strings array, not a char array. */
+/* cpuinfo_entry.name is a byte offset into the syspage string table
+ * (strings_entry.data), not a char array. */
 static const char *qp_cpu_name(void)
 {
     struct cpuinfo_entry *ci;
@@ -35,7 +36,7 @@ static const char *qp_cpu_name(void)
     if (se == NULL) {
         return NULL;
     }
-    return se->strings[ci->name];
+    return &se->data[ci->name];
 }
 
 static intptr_t qp_copy(const char *src, char *buf, size_t cap)

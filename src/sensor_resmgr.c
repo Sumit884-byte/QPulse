@@ -292,7 +292,7 @@ static int sensor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
         st.total_samples  = total_samples;
         st.overrun_count  = overrun_count;
         st.active_mode    = (uint8_t)ACTIVE_MODE;
-        memcpy(_IO_OUTPUT_PAYLOAD(*reply), &st, sizeof st);
+        memcpy(_IO_OUTPUT_PAYLOAD(msg), &st, sizeof st);
         out = sizeof st;
         break;
     }
