@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * shmem_ring.h - zero-copy single-producer/single-consumer ring in POSIX
  * shared memory (/dev/shmem on QNX), woken by QNX pulses (Member 1, Feature A).
@@ -63,6 +64,8 @@ void qp_shmring_release(qp_shmring_t *r);
 /* Blocks until the ring is non-empty or qp_shmring_wake() is called.
  * Returns 1 if data is available, 0 if woken without data, -errno on error. */
 int qp_shmring_wait(qp_shmring_t *r);
+/* As above, but returns -ETIMEDOUT after timeout_ms if no data or wake. */
+int qp_shmring_wait_for(qp_shmring_t *r, unsigned timeout_ms);
 
 /* ---- wakeup wiring (QNX pulses; no-ops returning 0 on other hosts) ---- */
 int qp_shmring_reader_listen(qp_shmring_t *r, const char *service_name);

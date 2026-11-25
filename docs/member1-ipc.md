@@ -4,10 +4,10 @@ This replaces Unix domain sockets with QNX microkernel message passing, adds a z
 
 | Deliverable | File | State |
 |---|---|---|
-| Request/reply channel over `MsgSend`/`MsgReceive`/`MsgReply` | [ipc_channel.h](../ipc/include/qpulse/ipc_channel.h), [ipc_channel.c](../ipc/src/ipc_channel.c) | **Passes on QNX 8.0** (all 7 channel tests). |
-| Zero-copy `/dev/shmem` ring + pulse wakeups | [shmem_ring.h](../ipc/include/qpulse/shmem_ring.h), [shmem_ring.c](../ipc/src/shmem_ring.c) | **Passes on QNX 8.0**, pulse wakeups included. |
-| Tail-latency benchmark: UDS vs QNX IPC vs shm | [ipc_latency_bench.c](../ipc/bench/ipc_latency_bench.c) | **Runs on QNX 8.0.** Results below. |
-| Tests | [test_ipc_channel.c](../ipc/tests/test_ipc_channel.c), [test_shmem_ring.c](../ipc/tests/test_shmem_ring.c) | **All pass on QNX 8.0.** |
+| Request/reply channel over `MsgSend`/`MsgReceive`/`MsgReply` | [ipc_channel.h](../include/ipc_channel.h), [ipc_channel.c](../src/ipc_channel.c) | Target regression coverage includes typed sensor frames. |
+| Zero-copy `/dev/shmem` ring + pulse wakeups | [shmem_ring.h](../ipc/include/qpulse/shmem_ring.h), [shmem_ring.c](../src/shmem_ring.c) | Target regression coverage includes pulse wakeups. |
+| Tail-latency benchmark: UDS vs QNX IPC vs shm | [ipc_benchmark.c](../src/ipc_benchmark.c) | Run on target to measure the updated implementation. |
+| Tests | [test_ipc_channel.c](../ipc/tests/test_ipc_channel.c), [test_shmem_ring.c](../ipc/tests/test_shmem_ring.c) | Run on target for native IPC coverage. |
 
 ## The channel: `ipc_channel`
 
@@ -64,15 +64,15 @@ while (qp_shmring_wait(r) >= 0) {
 - **Stale objects:** the creator can unlink a stale object left by a crashed run (`unlink_stale`).
 - **Off QNX:** `qp_shmring_wait()` polls instead of sleeping on a pulse, so host numbers for `shm` measure polling.
 
-## The benchmark: `ipc_latency_bench`
+## The benchmark: `ipc_benchmark`
 
-For each transport and message size, a client process sends N bytes to a server process and waits for N bytes back. Every round trip is timed separately, so p99, p99.9 and max are real tail values. On QNX the timer is `ClockCycles()`. The results print to stdout and are appended to a CSV log.
+The benchmark sends and echoes a 48-byte sensor frame between processes. It times 10,000 round trips per transport after 1,000 warmups and prints min, p50, p95, p99 and max in microseconds. The QNX timer uses `ClockCycles()` converted with `qtime.cycles_per_sec`.
 
 ```sh
-ipc_latency_bench --transport all --sizes 64,1024,4096 --iters 100000 --prio 20 --csv ipc_latency_results.csv
+./ipc_benchmark
 ```
 
-**Results on QNX 8.0.0** (x86_64, 2 vCPUs, QEMU VM; 5,000 round trips per row; microseconds):
+**Historical prototype results on QNX 8.0.0** (x86_64, 2 vCPUs, QEMU VM; 5,000 round trips per row; microseconds):
 
 | Transport | Bytes | p50 | p99 | p99.9 | max |
 |---|---|---|---|---|---|
@@ -96,22 +96,22 @@ scripts/qemu_test.sh            # qcc build -> QNX 8.0 VM (mkqnximage) -> run te
 
 On a host QNX doesn't support (e.g. an Apple Silicon Mac), use `tools/qnx-mac/setup.sh`. It runs `qcc` and `mkqnximage` in an x86_64 Docker container and boots the QNX VM in QEMU on the host: `setup.sh check`, `image`, `install <qnx-setup-*-linux.run>`, then `test`.
 
-`scripts/qemu_test.sh` runs `test_shmem_ring`, `test_ipc_channel` and the benchmark on the QNX VM, then copies `ipc_latency_results.csv` back into `build/qemu-x86_64/results/`. To build by hand for a board instead:
+`scripts/qemu_test.sh` runs `test_shmem_ring`, `test_ipc_channel` and the benchmark on the QNX VM, then saves benchmark stdout to `ipc_benchmark.log` in its results directory. To build by hand for a board instead:
 
 ```sh
-qcc -Vgcc_ntoaarch64le -std=c11 -O2 -Iinclude -Iipc/include \
-    ipc/src/ipc_channel.c ipc/src/shmem_ring.c ipc/bench/ipc_latency_bench.c -o ipc_latency_bench -lsocket
+qcc -Vgcc_ntoaarch64le -std=c11 -D_QNX_SOURCE -O2 -Iinclude -Iipc/include \
+    src/ipc_channel.c src/shmem_ring.c src/ipc_benchmark.c -o ipc_benchmark -lsocket
 ```
 
 ## Contract change
 
-`include/ipc_contract.h` asserted `sizeof(sensor_frame_t) == 72`, but the struct is **48 bytes**: 8 + 8 + 12 + 12 + 4 + 4, with no padding. That made every file that includes the header fail to compile. The assert now says 48. **The team needs to sign off on this**, as the contract rules require.
+`include/ipc_contract.h` asserts the 48-byte layout (8 + 8 + 12 + 12 + 4 + 4) in C11 and C++. The devctl encodings use the QNX direction macros.
 
 ## Not yet verified
 
 - **Absolute timings:** they need real hardware. The QNX results above come from an emulated VM.
 
-### Settled by the QNX 8.0 run
+### Observed in the historical QNX 8.0 run
 
 - **Connect messages:** replying `EOK` to the `_IO_CONNECT` message from `name_open()` works. Connecting, reconnecting and the missing-server case all pass.
 - **Header:** `<sys/iomsg.h>` / `<sys/iofunc.h>` provide `_IO_CONNECT` and `_IO_MAX`; the code compiles and links with QNX `qcc`.

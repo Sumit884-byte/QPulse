@@ -71,7 +71,7 @@ rm -f "$RESULTS"/*.log
 # 2. Build the tests for the QNX target
 # ---------------------------------------------------------------------------
 log "Building tests with qcc (-V$VARIANT)"
-CXXFLAGS=(-V"$VARIANT" -std=c++17 -O2 -Wall -Wextra
+CXXFLAGS=(-V"$VARIANT" -std=c++17 -D_QNX_SOURCE -O2 -Wall -Wextra
           -I"$ROOT/include" -I"$ROOT/middleware/include")
 MW_SRC=("$ROOT/middleware/src/rt.cpp" "$ROOT/middleware/src/pubsub.cpp"
         "$ROOT/middleware/src/wakeup_qnx.cpp" "$ROOT/middleware/src/wakeup_posix.cpp")
@@ -82,13 +82,15 @@ for t in test_pubsub test_priority; do
 done
 
 # Member 1 (native IPC): plain C11
-CFLAGS=(-V"$VARIANT" -std=c11 -O2 -Wall -Wextra -I"$ROOT/include" -I"$ROOT/ipc/include")
-IPC_SRC=("$ROOT/ipc/src/ipc_channel.c" "$ROOT/ipc/src/shmem_ring.c")
-for t in tests/test_shmem_ring tests/test_ipc_channel bench/ipc_latency_bench; do
-  qcc "${CFLAGS[@]}" "${IPC_SRC[@]}" "$ROOT/ipc/$t.c" -o "$BIN/${t#*/}" -lsocket ||
-    die "build of ${t#*/} failed"
-  echo "  built $BIN/${t#*/}"
+CFLAGS=(-V"$VARIANT" -std=c11 -D_QNX_SOURCE -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -I"$ROOT/include" -I"$ROOT/ipc/include")
+IPC_SRC=("$ROOT/src/ipc_channel.c" "$ROOT/src/shmem_ring.c")
+for t in test_shmem_ring test_ipc_channel; do
+  qcc "${CFLAGS[@]}" "${IPC_SRC[@]}" "$ROOT/ipc/tests/$t.c" -o "$BIN/$t" ||
+    die "build of $t failed"
+  echo "  built $BIN/$t"
 done
+qcc "${CFLAGS[@]}" "${IPC_SRC[@]}" "$ROOT/src/ipc_benchmark.c" -o "$BIN/ipc_benchmark" -lsocket ||
+  die "build of ipc_benchmark failed"
 
 # ---------------------------------------------------------------------------
 # 3. Build and boot the QNX image (headless)
@@ -154,7 +156,7 @@ fi
 log "Copying tests to $IP:$REMOTE_DIR"
 "${SSH[@]}" "root@$IP" "mkdir -p $REMOTE_DIR"
 "${SCP[@]}" "$BIN/test_pubsub" "$BIN/test_priority" \
-  "$BIN/test_shmem_ring" "$BIN/test_ipc_channel" "$BIN/ipc_latency_bench" "root@$IP:$REMOTE_DIR/"
+  "$BIN/test_shmem_ring" "$BIN/test_ipc_channel" "$BIN/ipc_benchmark" "root@$IP:$REMOTE_DIR/"
 "${SSH[@]}" "root@$IP" "uname -a; pidin info 2>/dev/null | head -n 12" > "$RESULTS/target_info.log" 2>&1 || true
 
 # ---------------------------------------------------------------------------
@@ -215,14 +217,12 @@ required_test "test_shmem_ring" test_shmem_ring ./test_shmem_ring
 log "Test 5/6: test_ipc_channel (Member 1: MsgSend/MsgReceive/MsgReply channel)"
 required_test "test_ipc_channel" test_ipc_channel ./test_ipc_channel
 
-log "Test 6/6: ipc_latency_bench (Member 1: UDS vs native QNX IPC vs shm, tail latency)"
-run_remote ipc_latency_bench ./ipc_latency_bench --iters 20000 --warmup 1000 \
-  --csv "$REMOTE_DIR/ipc_latency_results.csv"
+log "Test 6/6: ipc_benchmark (Member 1: UDS vs native QNX IPC vs shm, tail latency)"
+run_remote ipc_benchmark ./ipc_benchmark
 if [[ $RC -eq 0 ]]; then
-  "${SCP[@]}" "root@$IP:$REMOTE_DIR/ipc_latency_results.csv" "$RESULTS/" 2>/dev/null || true
-  SUMMARY+=("INFO  ipc_latency_bench: results in $RESULTS/ipc_latency_results.csv (VM timings, not real-time evidence)")
+  SUMMARY+=("INFO  ipc_benchmark: results in $RESULTS/ipc_benchmark.log (VM timings, not real-time evidence)")
 else
-  SUMMARY+=("FAIL  ipc_latency_bench (exit $RC)"); FAILED=1
+  SUMMARY+=("FAIL  ipc_benchmark (exit $RC)"); FAILED=1
 fi
 
 # ---------------------------------------------------------------------------
