@@ -66,4 +66,19 @@ The QNX files are only included when the QNX job ran and passed. If it fails, no
 
 ## Results
 
-Each run's page shows the QNX pass/fail summary. The full per-test logs are kept for 14 days as the `qnx-test-logs` artifact. Timings from an emulated VM are not real-time evidence; pass/fail and priority-inheritance results are.
+Each run's page shows the QNX pass/fail summary. The full per-test logs are kept for 14 days as the `qnx-test-logs` artifact.
+
+### Public test report
+
+After each QNX run on `main`, pass or fail, CI publishes a results page to https://qpulse-qnx-tests.vercel.app. The page shows each test's status and log, the IPC latency table, and the raw build and console logs. [`tools/ci/qnx_report.py`](../tools/ci/qnx_report.py) builds it from `build/qnx-mac/results`. It needs only Python 3, and you can also run it locally:
+
+```sh
+python3 tools/ci/qnx_report.py build/qnx-mac/results build/qnx-report
+```
+
+The page is public even though the repository is private. The deploy step is skipped until it has a Vercel token:
+
+1. Create a token at https://vercel.com/account/tokens.
+2. Save it as a repository secret: `gh secret set VERCEL_TOKEN`.
+
+The repository variables `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` point the deploy at the `qpulse-qnx-tests` project. The runner machine also needs Node.js, because the deploy runs the Vercel CLI through `npx`. Timings from an emulated VM are not real-time evidence; pass/fail and priority-inheritance results are.

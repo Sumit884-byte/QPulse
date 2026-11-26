@@ -62,6 +62,6 @@ The isolation architecture, priorities, and timing budgets in the report are **d
 
 ## Continuous integration
 
-GitHub Actions builds and tests every push and pull request on a native host. When a self-hosted QNX runner is configured, it also builds with qcc and runs the test suite in a QNX 8.0 VM under QEMU. Tags matching `v*` publish a release with the QNX binaries. See [CI setup](docs/ci.md).
+GitHub Actions builds and tests every push and pull request on a native host. When a self-hosted QNX runner is configured, it also builds with qcc and runs the test suite in a QNX 8.0 VM under QEMU. Tags matching `v*` publish a release with the QNX binaries, and each QNX run on `main` updates the [QNX test report](https://qpulse-qnx-tests.vercel.app). See [CI setup](docs/ci.md).
 
 See [Engineer 1 IPC notes](docs/member1-ipc.md), [QNX target setup](QNX_TARGET_INSTALL_AND_TEST.md), and the [MIT license](LICENSE).
