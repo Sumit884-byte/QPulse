@@ -1,0 +1,135 @@
+# CI/CD for QPulse.
+#
+#   host     every push and PR: native build with -Werror, CTest, net re-binder
+#            test and the safety manifest, on a GitHub-hosted Ubuntu runner.
+#   qnx      qcc build -> QNX 8.0 image -> boot in QEMU -> run the test suite
+#            (tools/qnx-mac/setup.sh test). Needs a self-hosted runner labelled
+#            `qnx` that already has the QNX SDP installed, and the repository
+#            variable QNX_RUNNER=true; skipped otherwise. See docs/ci.md.
+#   release  on a v* tag: publishes the QNX x86_64 binaries, the VM test
+#            summary and the safety manifest as a GitHub release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  host:
+    name: Host build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure (warnings are errors)
+        run: cmake -S . -B build-host -DQPULSE_WERROR=ON
+
+      - name: Build
+        run: cmake --build build-host -j "$(nproc)"
+
+      - name: CTest
+        run: ctest --test-dir build-host --output-on-failure
+
+      - name: Network re-binder test
+        run: make net-rebinder
+
+      - name: Safety manifest
+        run: make CC=gcc BINDIR=hostbuild manifest
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: safety-manifest
+          path: safety_manifest.json
+          retention-days: 14
+
+  qnx:
+    name: QNX 8.0 under QEMU
+    needs: host
+    if: vars.QNX_RUNNER == 'true'
+    runs-on: [self-hosted, qnx]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Add Homebrew to PATH
+        run: |
+          for d in /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin; do
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; fi
+          done
+
+      - name: Check Docker, QEMU and the QNX SDP
+        run: tools/qnx-mac/setup.sh check
+
+      - name: Build with qcc and run the tests in the QNX VM
+        run: tools/qnx-mac/setup.sh test
+        env:
+          QPULSE_SCALE: small
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          {
+            echo '### QNX 8.0 x86_64 under QEMU'
+            echo '```'
+            cat build/qnx-mac/results/summary.txt 2>/dev/null || echo 'No summary; see the qnx-test-logs artifact.'
+            echo '```'
+            echo 'Timings from an emulated VM are not real-time evidence; pass/fail and priority results are.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qnx-test-logs
+          path: build/qnx-mac/results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Package the QNX binaries
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist
+          tar -czf dist/qpulse-qnx800-x86_64.tar.gz -C build/qnx-mac/vm bin
+          cp build/qnx-mac/results/summary.txt dist/qnx-test-summary.txt
+
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: qnx-release
+          path: dist/
+          retention-days: 14
+
+  release:
+    name: GitHub release
+    needs: [host, qnx]
+    # Runs without the QNX job when no QNX runner is configured, but never
+    # after a failed or cancelled QNX run.
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.host.result == 'success' &&
+      (needs.qnx.result == 'success' || needs.qnx.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          pattern: '{safety-manifest,qnx-release}'
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
