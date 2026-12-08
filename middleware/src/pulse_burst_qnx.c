@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * pulse_burst_qnx.c - E1 gap (lost/duplicated/late pulses) + E2 gap
  * (lost/dup pulses under load, 100-pulse burst with 5 ms delay).

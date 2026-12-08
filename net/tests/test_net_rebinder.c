@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * test_net_rebinder.c - cold-boot multicast recovery test (Member 2, Feature B).
  *

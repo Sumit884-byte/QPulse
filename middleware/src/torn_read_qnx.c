@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * torn_read_qnx.c - E1 gap: torn read / race on lock-free ring.
  *

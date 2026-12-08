@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * test_shm_unlink.c - E4 gap: shared-memory unlink at startup.
  *

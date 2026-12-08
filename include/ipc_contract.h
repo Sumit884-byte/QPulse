@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * ipc_contract.h - shared IPC contract for QNX SDP 8.0 pipeline (all four engineers).
  *
