@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // wakeup_bench.cpp - Wakeup abstraction benchmark: pulse vs. condvar.
 //
 // Engineer 3 gap: "Run ./wakeup_qnx and ./wakeup_posix; time a

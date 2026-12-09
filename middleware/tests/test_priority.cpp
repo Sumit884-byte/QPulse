@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Priority-inversion A/B test (the evidence for Engineer 3's real-time claim).
 //
 // CPU 0: high-priority subscriber (50) + medium-priority CPU hog (30, bursty)

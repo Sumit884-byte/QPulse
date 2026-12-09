@@ -11,8 +11,12 @@
  *               the NEXT sample; O_NONBLOCK returns the latest one (EAGAIN if
  *               none yet). A client that is signalled while waiting is
  *               released with EINTR (io_unblock), so it can always be killed.
- *   - write():  ASCII commands "START", "STOP", "RATE=<1-1000>" (EINVAL otherwise)
- *   - devctl(): DCMD_SENSOR_SET_RATE / GET_STATUS / RESET_STATS (ipc_contract.h)
+ *   - write():  ASCII commands "START", "STOP", "RATE=<1-1000>",
+ *               "FAULT=<none|stuck|drift|noise|saturation|dropout|jitter>"
+ *               (EINVAL otherwise)
+ *   - devctl(): DCMD_SENSOR_SET_RATE / GET_STATUS / RESET_STATS / SET_FAULT
+ *   - signal:   realistic MEMS IMU model (imu_model.c) run through the fault
+ *               injector (sensor_fault.c); see docs/sensor-faults.md
  *   - SIGINT/SIGTERM: graceful shutdown
  *   - USE_HW_MMIO: compile-time hook for real hardware registers
  *
@@ -40,14 +44,14 @@
 #include <sys/stat.h>
 
 #include "ipc_contract.h"
+#include "imu_model.h"
+#include "qp_trace.h"
+#include "sensor_fault.h"
 
 #define RATE_MIN_HZ     1u
 #define RATE_MAX_HZ     1000u
 #define RATE_DEFAULT_HZ 50u
 #define MAX_WAITERS     32      /* clients blocked in read() at once */
-
-#define STATUS_ACQUIRING (1u << 0)
-#define STATUS_HW_MODE   (1u << 1)
 
 /* ---------------------------------------------------------------------- */
 /* Device state (touched only by the dispatch thread)                     */
@@ -66,6 +70,9 @@ static int            have_frame;           /* at least one frame produced */
 static int            latest_was_read;      /* someone read `latest`       */
 static uint64_t       total_samples;
 static uint32_t       overrun_count;        /* frames overwritten unread   */
+
+static imu_model_t          imu;
+static sensor_fault_state_t faults;
 
 static rcvid_t        waiters[MAX_WAITERS]; /* rcvids blocked in read()    */
 static int            nwaiters;
@@ -86,34 +93,34 @@ static void hw_read_frame(sensor_frame_t *f);
 #define ACTIVE_MODE 0u
 #endif
 
-static void sim_read_frame(sensor_frame_t *f, uint64_t seq)
+/* Seconds on CLOCK_MONOTONIC: the time base of the signal model and faults. */
+static double now_s(void)
 {
-    /* Deterministic 6-axis IMU + temperature waveform. */
-    double t = (double)seq / (double)sample_rate_hz;
-
-    f->accel_xyz[0]   = (float)(9.81 * 0.1 * sin(t * 0.5));
-    f->accel_xyz[1]   = (float)(9.81 * 0.02);
-    f->accel_xyz[2]   = (float)(9.81 * (1.0 + 0.01 * sin(t * 1.2)));
-    f->gyro_xyz[0]    = (float)(0.01 * sin(t * 0.3));
-    f->gyro_xyz[1]    = (float)(0.02 * cos(t * 0.4));
-    f->gyro_xyz[2]    = (float)(0.03 * sin(t * 0.5));
-    f->temperature_c  = (float)(25.0 + 0.5 * sin(t * 0.2));
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static void produce_frame(void)
+/* Sample, apply the injected fault, publish as `latest`. Returns 0 when the
+ * active fault suppresses the frame (DROPOUT, or a lost JITTER tick): then no
+ * new frame exists and blocked readers keep waiting, as on a broken bus. */
+static int produce_frame(void)
 {
     static uint64_t seq;
     sensor_frame_t f;
+    const double t = now_s();
 
     memset(&f, 0, sizeof f);
-    f.sequence_id      = ++seq;
     f.timestamp_cycles = ClockCycles();
 #if defined(USE_HW_MMIO)
     hw_read_frame(&f);
 #else
-    sim_read_frame(&f, f.sequence_id);
+    imu_model_sample(&imu, t, &f);
 #endif
     f.status_flags = STATUS_ACQUIRING | (ACTIVE_MODE ? STATUS_HW_MODE : 0u);
+    if (!sensor_fault_apply(&faults, t, &f))
+        return 0;
+    f.sequence_id = ++seq;
 
     if (have_frame && !latest_was_read && nwaiters == 0)
         overrun_count++;
@@ -121,14 +128,28 @@ static void produce_frame(void)
     have_frame      = 1;
     latest_was_read = 0;
     total_samples++;
+    return 1;
 }
 
 static int reply_frame(rcvid_t rcvid)
 {
     int status = MsgReply(rcvid, (long)sizeof latest, &latest, sizeof latest);
-    if (status == EOK)
+    if (status == EOK) {
         latest_was_read = 1;
+        QP_TRACE(QP_EV_SENSOR_READ, latest.sequence_id, latest.status_flags);
+    }
     return status;
+}
+
+static int set_fault(uint32_t fault)
+{
+    if (fault >= SENSOR_FAULT_COUNT)
+        return EINVAL;
+    (void)sensor_fault_set(&faults, (sensor_fault_t)fault, now_s());
+    QP_TRACE(QP_EV_FAULT_INJECT, fault, 0);
+    printf("sensor_resmgr: fault %s\n", sensor_fault_name((sensor_fault_t)fault));
+    fflush(stdout);
+    return EOK;
 }
 
 static int set_rate(uint32_t hz)
@@ -158,7 +179,8 @@ static int tick_handler(message_context_t *ctp, int code, unsigned flags, void *
 
     if (!acquiring)
         return 0;
-    produce_frame();
+    if (!produce_frame())
+        return 0; /* fault suppressed this sample: readers keep waiting */
     for (int i = 0; i < nwaiters; i++)
         (void)reply_frame(waiters[i]); /* a vanished client is not our problem */
     nwaiters = 0;
@@ -250,6 +272,12 @@ static int sensor_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
             return EINVAL;
         if ((status = set_rate((uint32_t)hz)) != EOK)
             return status;
+    } else if (strncasecmp(cmd, "FAULT=", 6) == 0) {
+        sensor_fault_t fault;
+        if (sensor_fault_parse(cmd + 6, &fault) != 0)
+            return EINVAL;
+        if ((status = set_fault((uint32_t)fault)) != EOK)
+            return status;
     } else {
         return EINVAL;
     }
@@ -292,8 +320,20 @@ static int sensor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
         st.total_samples  = total_samples;
         st.overrun_count  = overrun_count;
         st.active_mode    = (uint8_t)ACTIVE_MODE;
+        st.active_fault   = (uint8_t)faults.fault;
         memcpy(_IO_OUTPUT_PAYLOAD(msg), &st, sizeof st);
         out = sizeof st;
+        break;
+    }
+    case DCMD_SENSOR_SET_FAULT: {
+        uint32_t fault;
+        if (!(ocb->ioflag & _IO_FLAG_WR))
+            return EBADF;
+        if ((size_t)ctp->size - sizeof msg->i < sizeof fault ||
+            resmgr_msgget(ctp, &fault, sizeof fault, sizeof(msg->i)) != (ssize_t)sizeof fault)
+            return EINVAL;
+        if ((status = set_fault(fault)) != EOK)
+            return status;
         break;
     }
     case DCMD_SENSOR_RESET_STATS:
@@ -356,6 +396,9 @@ int main(int argc, char *argv[])
     if (sigaction(SIGINT, &sa, NULL) == -1 || sigaction(SIGTERM, &sa, NULL) == -1)
         return die("sigaction");
 
+    imu_model_init(&imu, UINT64_C(0x51505553)); /* fixed seeds: reproducible runs */
+    sensor_fault_init(&faults, UINT64_C(0x46415554));
+
     if ((dpp = dispatch_create()) == NULL)
         return die("dispatch_create");
 
@@ -400,7 +443,7 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
-    printf("sensor_resmgr: %s ready, %u Hz (commands: START, STOP, RATE=<1-1000>)\n",
+    printf("sensor_resmgr: %s ready, %u Hz (commands: START, STOP, RATE=<1-1000>, FAULT=<name>)\n",
            DCMD_DEVICE_PATH, sample_rate_hz);
     fflush(stdout);
 

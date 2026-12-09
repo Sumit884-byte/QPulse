@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # CI/CD for QPulse.
 #
 #   host     every push and PR: native build with -Werror, CTest, net re-binder
@@ -38,6 +39,8 @@ jobs:
       - name: Build
         run: cmake --build build-host -j "$(nproc)"
 
+      # Includes the safety-supervisor and IMU-model tests and the dbg_proxy
+      # fuzzer (ASan + UBSan, 3 seeds x 300k packets); any crash fails the job.
       - name: CTest
         run: ctest --test-dir build-host --output-on-failure
 
@@ -56,7 +59,12 @@ jobs:
   qnx:
     name: QNX 8.0 under QEMU
     needs: host
-    if: vars.QNX_RUNNER == 'true'
+    # Never run code from outside forks on the self-hosted runner: pull requests
+    # qualify only when their branch lives in this repository.
+    if: >-
+      vars.QNX_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, qnx]
     timeout-minutes: 60
     steps:

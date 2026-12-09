@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* fuzz_dbg.c - malformed-packet fuzzer for dbg_rx_okdata().
  *
  * Usage: ./fuzz_dbg [seed] [iterations]
@@ -10,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include "../include/dbg_proxy.h"
+#include "dbg_proxy.h"
 
 #define CAP    128u
 #define GUARD  64u

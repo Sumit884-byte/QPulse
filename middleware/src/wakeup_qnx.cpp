@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // QNX implementation of WakeupChannel (compiled only with qcc / __QNXNTO__).
 #ifdef __QNXNTO__
 

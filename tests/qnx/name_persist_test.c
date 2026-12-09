@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* name_persist_test.c - what really happens to a client's coid when the
  * server restarts, and the reconnect logic that handles it.
  *
@@ -11,6 +12,11 @@
  *         slay -s KILL name_persist_test_srv  (or kill -9 the server pid)
  *         ./name_persist_test server &       # restart
  *   Client prints STALE ..., then RECONNECTED after N ms, and continues.
+ *
+ * VM suite: ./name_persist_test selftest
+ *   Forks a server, pings it, kills it with SIGKILL, checks the old coid is
+ *   now stale, starts a new server and checks the client reconnects within
+ *   RECONNECT_LIMIT_MS. Exit 0 pass, 1 fail, 2 setup error.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -18,12 +24,17 @@
 #include <errno.h>
 #include <unistd.h>
 #include <time.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <sys/dispatch.h>
+#include <sys/iomsg.h>
 #include <sys/neutrino.h>
-#include "../include/qp_trace.h"
+#include <sys/wait.h>
+#include "qp_trace.h"
 
 #define SVC_NAME   "qpulse_persist_test"
 #define PING_TYPE  (_IO_MAX + 1)
+#define RECONNECT_LIMIT_MS 2000u
 
 typedef struct { uint16_t type; uint16_t pad; uint32_t seq; } ping_t;
 
@@ -35,13 +46,16 @@ static uint64_t now_ms(void)
 
 static int run_server(void)
 {
-    name_attach_t *att = name_attach(NULL, SVC_NAME, 0);
+    name_attach_t *att = NULL;
+    /* A killed predecessor's name can linger for a moment: retry briefly. */
+    for (int i = 0; i < 100 && !(att = name_attach(NULL, SVC_NAME, 0)); i++)
+        usleep(20000);
     if (!att) { perror("name_attach"); return 1; }
     printf("server up, registered '%s'\n", SVC_NAME);
 
     union { uint16_t type; struct _pulse pulse; ping_t ping; } m;
     for (;;) {
-        int rcvid = MsgReceive(att->chid, &m, sizeof m, NULL);
+        rcvid_t rcvid = MsgReceive(att->chid, &m, sizeof m, NULL);
         if (rcvid == -1) { if (errno == EINTR) continue; break; }
         if (rcvid == 0) {                              /* pulse */
             if (m.pulse.code == _PULSE_CODE_DISCONNECT)
@@ -91,10 +105,74 @@ static int run_client(void)
     }
 }
 
+static int ping(int coid, uint32_t seq)
+{
+    ping_t req = { PING_TYPE, 0, seq }, rep;
+    if (MsgSend(coid, &req, sizeof req, &rep, sizeof rep) == -1) return -errno;
+    return rep.seq == seq ? 0 : -EBADMSG;
+}
+
+static pid_t spawn_server(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) _exit(run_server());
+    return pid;
+}
+
+static int connect_within(unsigned limit_ms, unsigned *attempts)
+{
+    uint64_t t0 = now_ms();
+    int coid;
+    while ((coid = name_open(SVC_NAME, 0)) == -1) {
+        (*attempts)++;
+        QP_TRACE(QP_EV_RECONNECT, *attempts, 0);
+        if (now_ms() - t0 > limit_ms) return -1;
+        usleep(20000);
+    }
+    return coid;
+}
+
+static int run_selftest(void)
+{
+    int failures = 0;
+    unsigned attempts = 0;
+    pid_t srv = spawn_server();
+    if (srv < 0) { perror("fork"); return 2; }
+    int coid = connect_within(RECONNECT_LIMIT_MS, &attempts);
+    if (coid < 0) { puts("FAIL: first server never appeared"); kill(srv, SIGKILL); return 2; }
+    for (uint32_t s = 1; s <= 5; s++)
+        if (ping(coid, s) != 0) { printf("FAIL: ping %u before restart\n", s); failures++; }
+
+    kill(srv, SIGKILL);
+    waitpid(srv, NULL, 0);
+    int rc = ping(coid, 6);
+    printf("old coid=%d after server kill -9: %s\n", coid, rc == 0 ? "STILL WORKS" : strerror(-rc));
+    if (rc == 0) { puts("FAIL: a coid to a dead server should be stale"); failures++; }
+    name_close(coid);
+
+    uint64_t t0 = now_ms();
+    srv = spawn_server();
+    attempts = 0;
+    coid = connect_within(RECONNECT_LIMIT_MS, &attempts);
+    if (coid < 0 || ping(coid, 7) != 0) {
+        printf("FAIL: no reconnect within %u ms\n", RECONNECT_LIMIT_MS);
+        failures++;
+    } else {
+        printf("RECONNECTED after %llu ms (%u retries), new coid=%d\n",
+               (unsigned long long)(now_ms() - t0), attempts, coid);
+        name_close(coid);
+    }
+    kill(srv, SIGKILL);
+    waitpid(srv, NULL, 0);
+    printf("name_persist_test: %s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "selftest") == 0) return run_selftest();
     if (argc == 2 && strcmp(argv[1], "server") == 0) return run_server();
     if (argc == 2 && strcmp(argv[1], "client") == 0) return run_client();
-    fprintf(stderr, "usage: %s server|client\n", argv[0]);
+    fprintf(stderr, "usage: %s server|client|selftest\n", argv[0]);
     return 2;
 }

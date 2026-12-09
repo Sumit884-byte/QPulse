@@ -99,7 +99,7 @@ This builds:
 | Binary | Gap |
 |--------|-----|
 | `bin/torn_read_qnx` | E1-3 torn read / race on lock-free ring |
-| `bin/pulse_burst_qnx` | E1-4 lost/dup/late pulses + E2-5 under load |
+| `bin/bench_pulse_burst` | E1-4 lost/dup/late pulses + E2-5 under load |
 | `bin/priority_inversion_bench` | E1-5 + E2-3 priority inversion / inheritance |
 | `bin/wakeup_bench_qnx` | E3-4 wakeup abstraction (QNX MsgSendPulse) |
 | `bin/pubsub_latency_bench_qnx` | E3-5 pub/sub latency under stress |
@@ -107,7 +107,7 @@ This builds:
 
 ### 11. Copy binaries to the QNX target
 ```bash
-scp -P 2222 bin/torn_read_qnx bin/pulse_burst_qnx bin/priority_inversion_bench \
+scp -P 2222 bin/torn_read_qnx bin/bench_pulse_burst bin/priority_inversion_bench \
     bin/wakeup_bench_qnx bin/pubsub_latency_bench_qnx bin/test_shm_unlink_qnx \
     qnx@localhost:/tmp/
 ```
@@ -136,7 +136,7 @@ chmod +x qnx_run_tests.sh
 ```bash
 ssh -p 2222 qnx@localhost
 cd /tmp
-chmod +x torn_read_qnx pulse_burst_qnx priority_inversion_bench \
+chmod +x torn_read_qnx bench_pulse_burst priority_inversion_bench \
     wakeup_bench_qnx pubsub_latency_bench_qnx test_shm_unlink_qnx
 # then run each test manually, or copy qnx_run_tests.sh to the target and run with --local
 ```
@@ -147,7 +147,7 @@ chmod +x torn_read_qnx pulse_burst_qnx priority_inversion_bench \
 |-----|----------------------|------------------|
 | E1-1 crash-9 + reconnect | `./sensor_resmgr &` → `kill -9 <pid>` → `./test_client` | Client prints `>>> RECONNECT #1` |
 | E1-3 torn read | `./torn_read_qnx 1000` | `corrupted = 0`, `PASS` |
-| E1-4 + E2-5 pulse burst | `./pulse_burst_qnx sub &` then `./pulse_burst_qnx pub` | `duplicates=0 late=0 lost=0`, `PASS` |
+| E1-4 + E2-5 pulse burst | `./bench_pulse_burst` | `RESULT: PASS` |
 | E1-5 + E2-3 inversion | `./priority_inversion_bench 300` | `max priority inversion: < 300.0 us`, `PASS` |
 | E3-4 wakeup | `./wakeup_bench_qnx 100000` | min/avg/max wake latency, `PASS` |
 | E3-5 pub/sub latency | `./pubsub_latency_bench_qnx 5000 5` | p50/p99/max latency us, `PASS` |

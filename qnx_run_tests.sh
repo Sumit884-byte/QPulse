@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # qnx_run_tests.sh - Run the remaining QNX-target verification gaps on a QNX 8.0 target.
 #
@@ -73,10 +74,10 @@ else
   bad "E1 torn-read test: $(cat /tmp/e1_torn.out 2>/dev/null)"
 fi
 
-# E1-4: Lost/duplicated/late pulses — pulse_burst_qnx sub + pub
+# E1-4: Lost/duplicated/late pulses — bench_pulse_burst (also run by the VM suite)
 header "E1-4: Lost/dup/late pulses (pulse burst)"
 if [[ -n "$TARGET_IP" || $LOCAL_MODE -eq 1 ]]; then
-  skip "E1 lost/dup/late pulses (manual: ./pulse_burst_qnx sub & ./pulse_burst_qnx pub)"
+  skip "E1 lost/dup/late pulses (run ./bench_pulse_burst; automated in tools/qnx-mac/setup.sh test)"
 else
   skip "E1 lost/dup/late pulses (no target IP set)"
 fi
@@ -135,7 +136,7 @@ skip "E2 name-service coid persistence across restart (manual: name_ctl after RM
 # E2-5: Lost/dup pulses under load
 header "E2-5: Lost/dup pulses under load"
 if [[ -n "$TARGET_IP" || $LOCAL_MODE -eq 1 ]]; then
-  skip "E2 lost/dup pulses under load (manual: ./pulse_burst_qnx sub & ./pulse_burst_qnx pub)"
+  skip "E2 lost/dup pulses under load (run ./bench_pulse_burst; automated in tools/qnx-mac/setup.sh test)"
 else
   skip "E2 lost/dup pulses under load (no target IP set)"
 fi

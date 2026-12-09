@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Functional tests for the QPulse pub/sub layer. Runs on host and on QNX.
 #include "qpulse/pubsub.hpp"
 

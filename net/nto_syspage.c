@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * nto_syspage.c - _SYSPAGE_ENTRY hardware detection for the nto_compat Rust
  * shim (Member 2, Feature C).

@@ -2,6 +2,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "safety_manifest.h"
 #include "ipc_contract.h"
+#include "sensor_fault.h"
+#include "supervisor.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -156,6 +158,41 @@ static void json_string(FILE *file, const char *text)
     fputc('"', file);
 }
 
+/* Safety supervisor: priority, fault reactions and detection deadlines, taken
+ * from the supervisor's own defaults so the manifest can't drift from the code. */
+static void write_supervisor(FILE *file)
+{
+    static const uint32_t rates[] = {20, 50, 100, 1000};
+    static const sensor_fault_t faults[] = {SENSOR_FAULT_STUCK, SENSOR_FAULT_DRIFT, SENSOR_FAULT_NOISE,
+                                            SENSOR_FAULT_SATURATION, SENSOR_FAULT_DROPOUT, SENSOR_FAULT_JITTER};
+    sup_config_t c;
+    sup_config_default(&c, 50);
+    fprintf(file, "  \"safety_supervisor\": {\n"
+            "    \"status\": \"implemented; deadlines checked by tests/host/test_supervisor.c and the VM test qp_supervisor_test\",\n"
+            "    \"sched_fifo_priority\": 55,\n"
+            "    \"states\": [\"NORMAL\", \"WARNING\", \"SAFE_STATE\"], \"safe_state_latched\": true,\n"
+            "    \"reaction_on_safe_state\": \"write STOP to /dev/sensor0 (stops frame production); log cause and detection latency\",\n"
+            "    \"thresholds_at_50_hz\": {\"dropout_warn_ms\": %.0f, \"dropout_safe_ms\": %.0f, \"stale_safe_ms\": %.0f, "
+            "\"stuck_frames\": %u, \"saturation_fraction_fs\": %.2f, \"saturation_frames\": %u, "
+            "\"noise_sigma_safe_ms2\": %.2f, \"drift_safe_ms2\": %.2f, \"jitter_safe_of_8\": %u},\n"
+            "    \"detection_deadline_ms\": {",
+            (double)c.dropout_warn_ns / 1e6, (double)c.dropout_safe_ns / 1e6, (double)c.stale_safe_ns / 1e6,
+            c.stuck_frames_safe, c.sat_fraction, c.sat_frames_safe, c.noise_accel_safe, c.drift_safe,
+            c.jitter_safe);
+    for (size_t i = 0; i < sizeof faults / sizeof faults[0]; ++i) {
+        fprintf(file, "%s\n      \"%s\": {\"cause\": \"%s\"", i ? "," : "", sensor_fault_name(faults[i]),
+                sup_cause_name(sup_expected_cause(faults[i])));
+        for (size_t r = 0; r < sizeof rates / sizeof rates[0]; ++r) {
+            sup_config_default(&c, rates[r]);
+            fprintf(file, ", \"%u_hz\": %.0f", rates[r], (double)sup_fault_deadline_ns(&c, faults[i]) / 1e6);
+        }
+        fputc('}', file);
+    }
+    fprintf(file, "\n    },\n"
+            "    \"note\": \"Deadlines are design requirements checked in simulated time on the host and in a QEMU VM; VM timings are not real-time guarantees\"\n"
+            "  },\n");
+}
+
 static bool write_report(const char *path, const struct scan_results *result)
 {
     FILE *file = fopen(path, "w");
@@ -190,16 +227,18 @@ static bool write_report(const char *path, const struct scan_results *result)
             "  \"temporal_isolation\": {\n"
             "    \"status\": \"design_target\", \"clock\": \"CLOCK_MONOTONIC\",\n"
             "    \"frequency_hz\": {\"min\": 1, \"max\": 1000, \"default\": 50},\n"
-            "    \"sched_fifo_priorities\": {\"subscriber\": 50, \"control\": 40, \"publisher\": 20, \"design_band_max\": 63, \"platform_min\": %s, \"platform_max\": %s},\n"
+            "    \"sched_fifo_priorities\": {\"supervisor\": 55, \"subscriber\": 50, \"control\": 40, \"publisher\": 20, \"design_band_max\": 63, \"platform_min\": %s, \"platform_max\": %s},\n"
             "    \"mutex_protocol_target\": \"PTHREAD_PRIO_INHERIT\",\n"
             "    \"wcet_budget_us\": {\"sensor_frame\": 100, \"pulse_dispatch\": 50, \"devctl\": 200}\n"
-            "  },\n"
+            "  },\n", fifo_min, fifo_max);
+    write_supervisor(file);
+    fprintf(file,
             "  \"verification\": {\n"
             "    \"sensor_frame_bytes\": %zu, \"sizeof_sensor_frame_48\": true,\n"
             "    \"pulse_code_bounds_valid\": true, \"devctl_commands_valid\": " DEVCTL_JSON "\n"
             "  },\n"
             "  \"spdx_summary\": {\"total_scanned\": %zu, \"pass\": %zu, \"fail\": %zu, \"pass_rate_percent\": %u.%u}\n"
-            "}\n", fifo_min, fifo_max,
+            "}\n",
             sizeof(sensor_frame_t), total, result->tagged, result->missing, pct / 10, pct % 10);
     int error = ferror(file) ? EIO : 0;
     if (fclose(file) == EOF && error == 0) error = errno;
@@ -212,6 +251,7 @@ static bool write_report(const char *path, const struct scan_results *result)
     for (size_t i = 0; i < result->missing; ++i) printf("  Missing: %s\n", result->paths[i]);
     printf("Spatial: /dev/sensor0 and /dev/shmem; board DMA and privileges are deployment targets.\n"
            "Timing: 1-1000 Hz (default 50 Hz); design budgets 100/50/200 us (frame/pulse/devctl).\n"
+           "Supervisor: prio 55; stuck/drift/noise/saturation/dropout/jitter -> SAFE_STATE + STOP within the deadlines in the JSON.\n"
            "sensor_frame_t: %zu bytes; pulse codes in range; devctl macros %s.\nWrote %s\n",
            sizeof(sensor_frame_t), DEVCTL_SUMMARY, path);
     return true;

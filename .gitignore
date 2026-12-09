@@ -7,3 +7,7 @@ target/
 .env
 node_modules/
 hostbuild/test_net_rebinder*
+
+# Build output: never commit
+bin/
+hostbuild/

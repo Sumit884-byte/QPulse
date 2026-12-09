@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # setup.sh - QNX SDP 8.0 toolchain + QEMU test runs on hosts QNX doesn't
 # support natively (e.g. Apple Silicon Macs). QNX tools run in an x86_64
@@ -159,6 +160,29 @@ cmd_test() {
   required test_ipc_channel
   required ipc_benchmark
   required sensor_resmgr
+  required supervisor      # every sensor fault -> SAFE_STATE within its deadline
+  required resmgr_crash    # kill -9 of sensor_resmgr mid-read; client reconnects
+  required pulse_survival  # subscriber still gets the next pulse after a sender's kill -9
+  required name_persist    # stale coid after a server restart, then reconnect
+  required bench_pulse_burst
+  required bench_prio_inherit
+  required net_rebind      # interface down/up -> multicast group rejoined without restart
+  local lat
+  for n in pubsub_latency_nohog pubsub_latency_samehog; do
+    rc="$(rc_of "$n")"
+    lat="$(grep -m1 '^latency us' "$RESULTS/$n.log" 2>/dev/null || true)"
+    if [[ "$rc" == "0" ]]; then summary+=("INFO  $n: ${lat:-no latency line} (VM timing)")
+    else summary+=("FAIL  $n (exit ${rc:-missing})"); failed=1; fi
+  done
+
+  # Kernel trace (if tracelogger ran in the image): hex dump -> .kev file.
+  if command -v xxd >/dev/null && grep -q '^QPULSE_KEV_BEGIN' <(tr -d '\r' < "$console"); then
+    tr -d '\r' < "$console" | awk '/^QPULSE_KEV_BEGIN/{on=1; next} /^QPULSE_KEV_END/{on=0} on' |
+      tr -d ' \n' | xxd -r -p > "$RESULTS/qpulse.kev"
+    summary+=("INFO  kernel trace: $RESULTS/qpulse.kev ($(wc -c < "$RESULTS/qpulse.kev" | tr -d ' ') bytes; open in System Profiler)")
+  else
+    summary+=("INFO  kernel trace: none (tracelogger not in this image)")
+  fi
 
   echo
   log "Summary (QNX 8.0 x86_64 under QEMU)"

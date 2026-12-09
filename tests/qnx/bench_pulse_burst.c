@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* bench_pulse_burst.c - 100-pulse burst with an intentional 5 ms stall.
  *
  * Sender (prio 30) fires 100 pulses back to back, pausing 5 ms before pulse
@@ -17,7 +18,7 @@
 #include <sched.h>
 #include <sys/neutrino.h>
 #include <sys/syspage.h>
-#include "../include/qp_trace.h"
+#include "qp_trace.h"
 
 #define N_PULSES        100
 #define DELAY_AT        50
@@ -42,7 +43,7 @@ static void *rx_thread(void *arg)
 {
     (void)arg;
     set_prio(20);
-    ThreadCtl(_NTO_TCTL_RUNMASK, (void *)1);   /* same CPU as sender */
+    ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)1); /* same CPU as sender */
 
     struct _pulse p;
     for (;;) {
@@ -65,7 +66,7 @@ static void *rx_thread(void *arg)
 int main(void)
 {
     g_cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
-    ThreadCtl(_NTO_TCTL_RUNMASK, (void *)1);
+    ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)1);
 
     g_chid = ChannelCreate(0);
     int coid = ConnectAttach(0, 0, g_chid, _NTO_SIDE_CHANNEL, 0);
@@ -98,5 +99,5 @@ int main(void)
     printf("sent=%d received=%d lost=%d duplicate=%d out_of_range=%d late(>%dus)=%d max_latency=%.1fus\n",
            N_PULSES, N_PULSES - lost, lost, dup_cnt, bad_cnt, LATE_US, late, max_us);
     printf("RESULT: %s\n", (lost == 0 && dup_cnt == 0 && bad_cnt == 0) ? "PASS" : "FAIL");
-    return (lost == 0 && dup_cnt == 0) ? 0 : 1;
+    return (lost == 0 && dup_cnt == 0 && bad_cnt == 0) ? 0 : 1;
 }

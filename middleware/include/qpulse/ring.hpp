@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // ring.hpp - single-producer / single-consumer ring of fixed-size slots.
 //
 // Engineer 3 ships this in-process version so the middleware is testable now.

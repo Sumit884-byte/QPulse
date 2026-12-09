@@ -1,40 +1,37 @@
+// SPDX-License-Identifier: MIT
 /*
- * ipc_contract.h - shared IPC contract for QPulse (all four engineers).
+ * qpulse/ipc_contract.h - middleware part of the QPulse IPC contract.
  *
- * STATUS: DRAFT v1, proposed by Engineer 3. Freeze this in the first hour;
- * after that, any change bumps QP_CONTRACT_VERSION and needs sign-off from
- * every owner (E1 resmgr, E2 transport, E3 middleware, E4 build/bench).
+ * This header used to be a second, competing ipc_contract.h with the same
+ * include guard and the same QP_CONTRACT_VERSION as include/ipc_contract.h,
+ * so whichever was included first silently won. It now EXTENDS the single
+ * contract instead: it includes include/ipc_contract.h (device path, devctl
+ * commands, sensor_frame_t, the version) and adds only what the pub/sub
+ * middleware needs on top. Pulse codes are allocated from one table in
+ * include/ipc_contract.h, so they can never collide.
  *
  * Plain C so the resource manager (E1) and transport (E2) can include it.
  */
-#ifndef QPULSE_IPC_CONTRACT_H
-#define QPULSE_IPC_CONTRACT_H
+#ifndef QPULSE_MIDDLEWARE_CONTRACT_H
+#define QPULSE_MIDDLEWARE_CONTRACT_H
+
+#include "../ipc_contract.h"
 
 #include <stdint.h>
-
-#ifdef __QNXNTO__
-#include <sys/neutrino.h> /* _PULSE_CODE_MINAVAIL / _PULSE_CODE_MAXAVAIL */
-#else
-/* Host builds only: values mirror <sys/neutrino.h> so code compiles off-target. */
-#define _PULSE_CODE_MINAVAIL 0
-#define _PULSE_CODE_MAXAVAIL 127
-#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define QP_CONTRACT_VERSION 1u
-
-/* ---- Pulse codes (user range is _PULSE_CODE_MINAVAIL.._PULSE_CODE_MAXAVAIL) ---- */
-#define QP_PULSE_DATA_READY (_PULSE_CODE_MINAVAIL + 0) /* value = latest seq (low bits) */
-#define QP_PULSE_STOP       (_PULSE_CODE_MINAVAIL + 1) /* ask a subscriber loop to exit  */
-#define QP_PULSE_SENSOR_IRQ (_PULSE_CODE_MINAVAIL + 2) /* reserved for E1 (resmgr)      */
+/* ---- Pulse codes (aliases into the one table in include/ipc_contract.h) ---- */
+#define QP_PULSE_DATA_READY PULSE_RING_DATA_READY   /* value = latest seq (low bits) */
+#define QP_PULSE_STOP       PULSE_SUBSCRIBER_STOP   /* ask a subscriber loop to exit  */
+#define QP_PULSE_SENSOR_IRQ PULSE_SENSOR_TIMER_TICK /* E1's sampling tick            */
 
 /* ---- Names ---- */
-#define QP_NAME_PREFIX "qpulse/"  /* name_attach(): /dev/name/local/qpulse/<topic> */
-#define QP_SHM_PREFIX  "/qpulse_" /* shm_open():    /dev/shmem/qpulse_<topic>      */
-#define QP_DEVICE_PATH "/dev/sensor0"
+#define QP_NAME_PREFIX "qpulse/"        /* name_attach(): /dev/name/local/qpulse/<topic> */
+#define QP_SHM_PREFIX  "/qpulse_"       /* shm_open():    /dev/shmem/qpulse_<topic>      */
+#define QP_DEVICE_PATH DCMD_DEVICE_PATH /* "/dev/sensor0"                                */
 
 /* ---- Sizes (fixed-size messages keep the zero-copy path serialization-free) ---- */
 #define QP_MAX_PAYLOAD 256u /* bytes per message payload                  */
@@ -43,7 +40,8 @@ extern "C" {
 /* ---- Priority bands (SCHED_FIFO) ----
  * Keep everything <= 63: above that needs PROCMGR_AID_PRIORITY on QNX 8.0.
  * 254/255 belong to kernel interrupt threads; never use them. */
-#define QP_PRIO_SENSOR_SUB 50 /* highest app priority: consumes sensor data   */
+#define QP_PRIO_SUPERVISOR 55 /* safety supervisor: must preempt everything else */
+#define QP_PRIO_SENSOR_SUB 50 /* consumes sensor data                            */
 #define QP_PRIO_CONTROL    40
 #define QP_PRIO_PUBLISHER  20
 #define QP_PRIO_LOGGING    10
@@ -52,6 +50,7 @@ extern "C" {
 enum qp_topic_id {
     QP_TOPIC_SENSOR_RAW = 1,
     QP_TOPIC_CONTROL_CMD = 2,
+    QP_TOPIC_SAFETY_STATE = 3,
 };
 
 /* Header in front of every payload in a ring slot. 24 bytes, no padding. */
@@ -62,7 +61,8 @@ typedef struct qp_msg_header {
     uint64_t publish_ns; /* CLOCK_MONOTONIC at publish (for E4)    */
 } qp_msg_header_t;
 
-/* Example payload for the sensor topic (E1 produces, E3 delivers). */
+/* Compact sample used by the middleware tests and benchmarks. The device
+ * itself produces sensor_frame_t (48 bytes), which also fits a ring slot. */
 typedef struct qp_sensor_sample {
     uint32_t channel;
     int32_t  value;
@@ -72,9 +72,13 @@ typedef struct qp_sensor_sample {
 #ifdef __cplusplus
 } /* extern "C" */
 static_assert(sizeof(qp_msg_header_t) == 24, "header layout is part of the contract");
+static_assert(sizeof(sensor_frame_t) <= QP_MAX_PAYLOAD, "a device frame must fit one ring slot");
 static_assert((QP_RING_SLOTS & (QP_RING_SLOTS - 1)) == 0, "QP_RING_SLOTS must be a power of 2");
 static_assert(QP_PULSE_STOP <= _PULSE_CODE_MAXAVAIL, "pulse code out of user range");
-static_assert(QP_PRIO_SENSOR_SUB <= 63, "stay in the unprivileged priority range");
+static_assert(QP_PRIO_SUPERVISOR <= 63, "stay in the unprivileged priority range");
+#else
+_Static_assert(sizeof(qp_msg_header_t) == 24, "header layout is part of the contract");
+_Static_assert(sizeof(sensor_frame_t) <= QP_MAX_PAYLOAD, "a device frame must fit one ring slot");
 #endif
 
-#endif /* QPULSE_IPC_CONTRACT_H */
+#endif /* QPULSE_MIDDLEWARE_CONTRACT_H */

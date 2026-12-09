@@ -1,4 +1,6 @@
+// SPDX-License-Identifier: MIT
 #include "qpulse/pubsub.hpp"
+#include "qp_trace.h"
 
 namespace qp {
 
@@ -35,6 +37,7 @@ size_t TopicCore::publish_raw(qp_msg_header_t& hdr, const void* payload) {
     hdr.seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
     hdr.publish_ns = now_ns();
     trace(TracePoint::Publish, id_, hdr.seq);
+    QP_TRACE(QP_EV_PUBLISH, hdr.seq, id_);
 
     size_t delivered = 0;
     const size_t n = count_.load(std::memory_order_acquire);
@@ -51,6 +54,7 @@ size_t TopicCore::publish_raw(qp_msg_header_t& hdr, const void* payload) {
         // drain sees this message, or we see signalled==false and pulse it.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (!ep.signalled.exchange(true, std::memory_order_acq_rel)) {
+            QP_TRACE(QP_EV_PULSE_SEND, hdr.seq, QP_PULSE_DATA_READY);
             if (ep.notifier.notify(QP_PULSE_DATA_READY, long(hdr.seq), ep.pulse_priority) != 0) {
                 ep.pulse_errors.fetch_add(1, std::memory_order_relaxed);
                 ep.signalled.store(false, std::memory_order_release); // retry on next publish
@@ -82,6 +86,7 @@ void run_subscriber_loop(SubEndpoint& ep, uint32_t topic, SubscriberStats& st,
         // (or a message) would show up.
         note_priority();
         trace(TracePoint::Wake, topic, uint64_t(value));
+        QP_TRACE(QP_EV_PULSE_RECV, value, code);
 
         ep.signalled.store(false, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_seq_cst);

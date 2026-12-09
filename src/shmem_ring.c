@@ -11,6 +11,7 @@
 #include "qpulse/shmem_ring.h"
 #include "qpulse/ipc_channel.h"
 #include "ipc_contract.h" /* PULSE_RING_DATA_READY */
+#include "qp_trace.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -242,6 +243,7 @@ void qp_shmring_close(qp_shmring_t *r, int unlink_obj)
 static void send_pulse(qp_shmring_t *r)
 {
     if (r->coid < 0) return; /* host build, or writer not connected: reader polls */
+    QP_TRACE(QP_EV_PULSE_SEND, atomic_load_explicit(&r->hdr->tail, memory_order_relaxed), PULSE_RING_DATA_READY);
     if (qp_ipc_pulse(r->coid, r->pulse_priority, PULSE_RING_DATA_READY, 0) == 0)
         atomic_fetch_add_explicit(&r->hdr->pulses, 1, memory_order_relaxed);
     else

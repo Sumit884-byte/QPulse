@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # qemu_test.sh - End-to-end test of the QPulse middleware on a QNX SDP 8.0
 # virtual machine under QEMU. Builds the tests with qcc, boots a QNX image made

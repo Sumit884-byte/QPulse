@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* bench_prio_inherit.c - priority inversion with and without inheritance.
  *
  * Classic scenario, all pinned to ONE CPU:
@@ -11,6 +12,12 @@
  *
  * Build:  qcc -Vgcc_ntox86_64 -O2 bench_prio_inherit.c -o bench_prio_inherit
  * Run:    ./bench_prio_inherit      (run as root so SCHED_FIFO is allowed)
+ *
+ * Every thread pins itself to CPU 0: on QNX a runmask set with
+ * _NTO_TCTL_RUNMASK applies to the calling thread only and is not inherited,
+ * so pinning only main() would let L and M run on different CPUs of a
+ * 2-vCPU VM and hide the inversion.
+ * Exit: 0 pass, 1 fail, 77 skipped (PTHREAD_PRIO_NONE not supported).
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -36,6 +43,12 @@ static void set_prio(int p)
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 }
 
+static void pin_cpu0(void)
+{
+    if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)1) == -1)
+        perror("ThreadCtl(_NTO_TCTL_RUNMASK)");
+}
+
 /* Burn CPU by iteration count, NOT wall clock, so preemption time is not
  * counted as work done. */
 static void burn(unsigned long us)
@@ -54,13 +67,13 @@ static void calibrate(void)
     if (iters_per_us == 0) iters_per_us = 1;
 }
 
-static void *low(void *a)  { (void)a; set_prio(10);
+static void *low(void *a)  { (void)a; pin_cpu0(); set_prio(10);
     pthread_mutex_lock(&mtx); l_has_lock = 1; burn(CS_US);
     pthread_mutex_unlock(&mtx); return NULL; }
 
-static void *med(void *a)  { (void)a; set_prio(40); burn(M_US); return NULL; }
+static void *med(void *a)  { (void)a; pin_cpu0(); set_prio(40); burn(M_US); return NULL; }
 
-static void *high(void *a) { (void)a; set_prio(50);
+static void *high(void *a) { (void)a; pin_cpu0(); set_prio(50);
     uint64_t t0 = ClockCycles();
     pthread_mutex_lock(&mtx);
     h_wait_cycles = ClockCycles() - t0;
@@ -70,8 +83,12 @@ static double run_case(int protocol)
 {
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
-    pthread_mutexattr_setprotocol(&ma, protocol);
+    if (pthread_mutexattr_setprotocol(&ma, protocol) != 0) {
+        pthread_mutexattr_destroy(&ma);
+        return -1.0;
+    }
     pthread_mutex_init(&mtx, &ma);
+    pthread_mutexattr_destroy(&ma);
     l_has_lock = 0;
 
     pthread_t tl, tm, th;
@@ -90,12 +107,16 @@ static double run_case(int protocol)
 int main(void)
 {
     cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
-    ThreadCtl(_NTO_TCTL_RUNMASK, (void *)1);  /* one CPU: forces contention */
+    pin_cpu0();                               /* one CPU: forces contention */
     set_prio(60);
     calibrate();
 
     double none    = run_case(PTHREAD_PRIO_NONE);
     double inherit = run_case(PTHREAD_PRIO_INHERIT);
+    if (none < 0.0 || inherit < 0.0) {
+        puts("RESULT: SKIPPED (mutex protocol not supported)");
+        return 77;
+    }
 
     printf("critical section = %d us, medium hog = %d us\n", CS_US, M_US);
     printf("H wait, PRIO_NONE    : %9.1f us  (inversion: waited behind M)\n", none);

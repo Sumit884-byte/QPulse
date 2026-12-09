@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 /* dbg_proxy.c - bounded okdata receive. See dbg_proxy.h. */
 #include <string.h>
-#include "../include/dbg_proxy.h"
+#include "dbg_proxy.h"
 
 void dbg_rx_init(dbg_rx_t *rx, uint8_t *buf, size_t cap)
 {
