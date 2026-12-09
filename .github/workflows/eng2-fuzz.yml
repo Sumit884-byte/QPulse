@@ -1,0 +1,20 @@
+# Fuzzer for the bounded okdata receiver. Runs on GitHub's own machines.
+# If your existing host CI job already builds with CMake, you can instead copy
+# the three "run:" steps into that job and delete this file.
+name: eng2-fuzz
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (ASan + UBSan)
+        run: cmake -S tests -B build-fuzz -DCMAKE_BUILD_TYPE=Debug
+      - name: Build fuzzer
+        run: cmake --build build-fuzz --target fuzz_dbg
+      - name: Run fuzzer (fails on any crash or sanitizer report)
+        run: ctest --test-dir build-fuzz --output-on-failure
