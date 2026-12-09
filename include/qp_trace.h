@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* qp_trace.h - QNX kernel-trace instrumentation for QPulse critical paths.
  *
  * On QNX these macros insert user events into the kernel event stream, so

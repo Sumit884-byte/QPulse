@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /*
  * net_rebinder.h - Feature B: dynamic POSIX network re-binder (Member 2).
  *

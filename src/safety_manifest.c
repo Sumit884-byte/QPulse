@@ -182,17 +182,28 @@ static bool write_report(const char *path, const struct scan_results *result)
     fprintf(file, "]\n  },\n"
             "  \"spatial_isolation\": {\n"
             "    \"status\": \"design_target\",\n"
-            "    \"process_boundaries\": \"Separate user-space processes; /dev/sensor0 resource manager and named message channels\",\n"
+            "    \"process_boundaries\": \"Separate user-space processes; /dev/sensor0 resource manager, safety supervisor, and named message channels\",\n"
             "    \"shared_memory\": \"/dev/shmem mappings are intentionally shared\",\n"
             "    \"dma_isolation\": \"Board-specific SMMU/MMIO design target; not verified\",\n"
             "    \"privilege_drops\": \"Least-privilege deployment policy; not verified\"\n"
             "  },\n"
             "  \"temporal_isolation\": {\n"
             "    \"status\": \"design_target\", \"clock\": \"CLOCK_MONOTONIC\",\n"
-            "    \"frequency_hz\": {\"min\": 1, \"max\": 1000, \"default\": 50},\n"
+            "    \"frequency_hz\": {\"min\": 1, \"max\": 1000, \"default\": 100},\n"
             "    \"sched_fifo_priorities\": {\"subscriber\": 50, \"control\": 40, \"publisher\": 20, \"design_band_max\": 63, \"platform_min\": %s, \"platform_max\": %s},\n"
             "    \"mutex_protocol_target\": \"PTHREAD_PRIO_INHERIT\",\n"
             "    \"wcet_budget_us\": {\"sensor_frame\": 100, \"pulse_dispatch\": 50, \"devctl\": 200}\n"
+            "  },\n"
+            "  \"safety_supervisor\": {\n"
+            "    \"status\": \"design_target\",\n"
+            "    \"watched_device\": \"/dev/sensor0\",\n"
+            "    \"state_machine\": [\"NORMAL\", \"WARNING\", \"SAFE_STATE\"],\n"
+            "    \"safe_state_reaction\": \"Latch SAFE_STATE and issue STOP command to /dev/sensor0\",\n"
+            "    \"fault_detection_deadlines_ms\": {\n"
+            "      \"stuck_output\": 100, \"bias_drift\": 1000, \"noise_burst\": 400,\n"
+            "      \"saturation\": 30, \"dropout\": 50, \"timing_jitter\": 100\n"
+            "    },\n"
+            "    \"spec_references\": [\"docs/sensor-faults.md\", \"docs/safety.md\"]\n"
             "  },\n"
             "  \"verification\": {\n"
             "    \"sensor_frame_bytes\": %zu, \"sizeof_sensor_frame_48\": true,\n"
@@ -210,8 +221,9 @@ static bool write_report(const char *path, const struct scan_results *result)
            "SPDX: %zu scanned, %zu tagged, %zu missing; %u.%u%% pass rate.\n",
            total, result->tagged, result->missing, pct / 10, pct % 10);
     for (size_t i = 0; i < result->missing; ++i) printf("  Missing: %s\n", result->paths[i]);
-    printf("Spatial: /dev/sensor0 and /dev/shmem; board DMA and privileges are deployment targets.\n"
-           "Timing: 1-1000 Hz (default 50 Hz); design budgets 100/50/200 us (frame/pulse/devctl).\n"
+    printf("Spatial: /dev/sensor0, safety supervisor, and /dev/shmem; board DMA and privileges are deployment targets.\n"
+           "Timing: 1-1000 Hz (default 100 Hz); design budgets 100/50/200 us (frame/pulse/devctl).\n"
+           "Supervisor: watches /dev/sensor0 (NORMAL->WARNING->SAFE_STATE + STOP); deadlines 30-1000 ms (docs/safety.md).\n"
            "sensor_frame_t: %zu bytes; pulse codes in range; devctl macros %s.\nWrote %s\n",
            sizeof(sensor_frame_t), DEVCTL_SUMMARY, path);
     return true;
