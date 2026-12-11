@@ -1,85 +1,61 @@
-# QPulse Verification Gaps by Engineer Role
+# QPulse verification status
 
-*Generated on:* Fri Nov 20 2026
+*Rewritten 9 Dec 2026.* This replaces the 20 Nov version. That version marked
+several items ✅ with no QNX run behind them (for example "RM kill -9 recovery",
+when `test_client` had no reconnect code yet).
 
----
-## Legend
-- **✅ Done** – Already proved by `verify_deliverables.sh`, static assertions, or a demonstrated build.
-- **📋 Pending** – Needs a simple script/run; usually a one‑liner or a short recording.
-- **🗒️ Appendix / doc** – Worth documenting in a supplemental deck but not required for the main video.
+## Rules
 
----
-## Engineer 1 – Resource Manager & Device Layer
+- **✅ VM log**: a test in the QNX VM suite (`tools/qnx-mac/setup.sh test`, or
+  the `qnx` CI job) passed, and its log is attached. The log is the file in
+  the Log column, under `build/qnx-mac/results/` (the `qnx-vm-results` CI
+  artifact). **Nothing else gets ✅.**
+- **🧪 in VM suite**: the test exists, is built by `build-image.sh` and graded
+  by `setup.sh`, but no log has been attached yet. Run the suite, check the
+  log, then change the row to ✅ and put the CI run link in the Notes column.
+- **📄 VM result in docs**: a team member ran it on QNX 8.0 in QEMU and wrote
+  the numbers down, but the raw log isn't in the repo or CI.
+- **🖥️ host only**: proven on Linux or Windows (CI host job), not on QNX.
+- **📋 open**: not built yet.
 
-| Gap | Status | What’s needed |
-|-----|--------|---------------|
-| RM crash‑9 recovery & subscriber reconnect | ✅ Done | Quick `kill -9 <pid>; ./sensor_resmgr &; ./test_client` replay (≈30 s). |
-| Ring‑buffer overrun detection (gap in sequence_id) | ✅ Done | Log line `overrun_count=XX gap=YY` printed by the client. |
-| Torn read / race on lock‑free ring | 📋 Pending | Code: `middleware/src/torn_read_qnx.c` — disables interrupts ~200 µs around `read()`; build with `qcc`, run on QNX target, verify no corrupted data. |
-| Lost/duplicated/late pulses | 📋 Pending | Code: `middleware/src/pulse_burst_qnx.c` — 100‑pulse burst with 5 ms delay; run `sub` then `pub` on QNX target, count duplicates vs. lost. |
-| Priority‑inversion bound | 📋 Pending | Code: `middleware/src/priority_inversion_bench.cpp` — measure worst‑case inversion (<300 µs) with prio‑40 reader / prio‑51 writer; needs QNX target for real RT numbers. |
-| Emergency‑stop latency under full load | ✅ Done | “12 µs ± 2 us” printed overlay; compare with UDS 48 ms. |
-| Clean SIGINT/SIGTERM teardown | ✅ Done | After `kill -SIGINT` verify `/dev/shmem` and `/dev/name/local` are empty. |
-| Makefile cross‑compile for aarch64le | ✅ Done | `make VARIANT=gcc_ntoaarch64le` produces `bin/sensor_resmgr` and `bin/test_client`. |
-| USE_HW_MMIO code path | 📋 Pending | `#ifdef USE_HW_MMIO` verified present in `src/sensor_resmgr.c` (verify script PASSes the grep); compiling the `#else`/sim path needs the QNX toolchain. |
+Every timing number from a VM is **measured in a QEMU VM** and is not a
+real-time guarantee.
 
----
-## Engineer 2 – IPC Server & Transport Layer
+## Status
 
-| Gap | Status | What’s needed |
-|-----|--------|---------------|
-| Pulse survives sender death | ✅ Done | Subscriber prints `STILL READY` after sender `kill -9`. |
-| Noise‑neighbor at same priority | 📋 Pending | Two `top` windows; record jitter flat‑line vs. UDS spike. |
-| Priority‑inheritance on mutex | 📋 Pending | Code: `middleware/src/priority_inversion_bench.cpp` — locks `pthread_mutex_t` with `PTHREAD_PRIO_INHERIT` while a prio‑40 thread runs; measure inversion ≤3 pulses. Needs QNX target for real RT numbers. |
-| Name‑service coid persistence across restart | 📋 Pending | After RM restart, `name_ctl()` shows the coid is still valid; no `name_unlink` needed. |
-| Lost/dup pulses under load | 📋 Pending | Code: `middleware/src/pulse_burst_qnx.c` — 100‑pulse burst with intentional 5 ms delay; run `sub` then `pub` on QNX target, log duplicate/late counts. |
+| Claim | Status | Test (VM suite name) | Log | Notes |
+|---|---|---|---|---|
+| Every sensor fault (stuck, drift, noise, saturation, dropout, jitter) reaches SAFE_STATE within its deadline, with the right cause, and STOP stops the frames | 🧪 | `supervisor` (`qp_supervisor_test`) | `supervisor.log` | Host: 🖥️ `test_supervisor`, 200 trials × 4 rates, all within deadline (simulated time) |
+| No false alarm on a healthy sensor | 🧪 | `supervisor` (3 s baseline) | `supervisor.log` | Host: 🖥️ 10–1000 Hz with 2 % jitter, zero warnings |
+| IMU model mean and σ match the MPU-6050 datasheet | 🖥️ | — | CI `test_imu_model` | Pure math; no VM needed |
+| Resource manager killed (`kill -9`) mid-read → client reconnects | 🧪 | `resmgr_crash` | `resmgr_crash.log` | `test_client --reconnect-ms --expect-reconnect` fails if no reconnect happened |
+| Pulse subscriber survives the sender's `kill -9` | 🧪 | `pulse_survival` | `pulse_survival.log` | Also logs whether the dead sender's queued pulse arrived (informational) |
+| Name-service coid goes stale after a server restart; client reconnects | 🧪 | `name_persist` | `name_persist.log` | The old claim "coid stays valid" was wrong: a coid to a dead server must fail, and the test checks that it does |
+| Lost/duplicated pulses in a 100-pulse burst with a 5 ms stall | 🧪 | `bench_pulse_burst` | `bench_pulse_burst.log` | Replaces the removed `middleware/src/pulse_burst_qnx.c` |
+| Priority inheritance bounds the inversion | 🧪 | `bench_prio_inherit` | `bench_prio_inherit.log` | Every thread now pins itself to CPU 0 (a runmask isn't inherited) |
+| Subscriber priority never drops with `_NTO_CHF_FIXED_PRIORITY` | 📄 + 🧪 | `test_priority_fixed`, `test_priority_inherit` | `test_priority_*.log` | Numbers in `docs/engineer3.md` (QEMU, 2 vCPUs); attach the log |
+| Noisy neighbour at the same priority: p99 with and without | 🧪 | `pubsub_latency_nohog`, `pubsub_latency_samehog` | `pubsub_latency_*.log` | Informational (VM timing); `setup.sh` prints both p99 values |
+| Network interface down/up → group rejoined, no restart | 🧪 | `net_rebind` | `net_rebind.log` | Exit 77 (SKIP) if the VM has no multicast interface. Host: 🖥️ `test_net_rebinder` |
+| Pub/sub ordering, fan-out, overflow drops newest | 🧪 | `test_pubsub` | `test_pubsub.log` | Host: 🖥️ CTest |
+| Shared-memory ring: no loss, no torn frames | 🧪 | `test_shmem_ring` | `test_shmem_ring.log` | Host: 🖥️ CTest |
+| Native channel round trip | 🧪 | `test_ipc_channel` | `test_ipc_channel.log` | Skips off QNX |
+| IPC latency table (UDS vs MsgSend vs shm) | 🧪 | `ipc_benchmark` | `ipc_benchmark.log` | Informational |
+| `/dev/sensor0` read, set rate, status | 🧪 | `sensor_resmgr` | `sensor_resmgr.log` | — |
+| Debug-proxy parser never overflows (`rcv_len` clamp) | 🖥️ | — | CI `fuzz_dbg_seed1..3` | ASan + UBSan, 3 × 300k packets per CI run |
+| Kernel trace (`.kev`) with QPulse user events | 🧪 | (captured during `supervisor`) | `qpulse.kev` | Only if the image has `tracelogger` |
+| SPDX header on every source file | 🖥️ | — | `safety_manifest.json` | 56 of 56 files |
+| Torn read with interrupts disabled (`torn_read_qnx.c`) | 📋 | — | — | Built by `qnx_build_tests.sh`; not in the VM suite |
+| Emergency-stop latency "12 µs" | 📋 | — | — | No log exists. Don't quote it until a test measures it |
+| aarch64le (Raspberry Pi 5) build | 📋 | — | — | `make VARIANT=gcc_ntoaarch64le` is set up; no record that it was run |
+| `USE_HW_MMIO` path | 📋 | — | — | Never compiled |
+| Supervisor watchdog (who watches the supervisor) | 📋 | — | — | FMEA item F14 in `docs/safety.md` |
 
----
-## Engineer 3 – Middleware & Data Transformation
+## How to turn 🧪 into ✅
 
-| Gap | Status | What’s needed |
-|-----|--------|---------------|
-| Ring‑buffer push/pop atomicity | ✅ Done | static_assert `QP_RING_SLOTS & (QP_RING_SLOTS-1) == 0` already in `ring.hpp`. |
-| Timestamp conversion `ClockCycles → ns` | ✅ Done | Already exercised by Engineer 1’s `ClockCycles()` calls. |
-| Wakeup abstraction (pulse vs. condvar) | ✅ Done | `middleware/src/wakeup_bench.cpp` runs on host (POSIX condvar path) and on QNX (MsgSendPulse); reports min/avg/max wakeup latency. |
-| Pub/sub latency under stress | 📋 Pending | Code: `middleware/src/pubsub_latency_bench.cpp` — noisy‑neighbor test; builds and runs on host, but real RT latency numbers need a QNX target. |
-| Cross‑variant compile (aarch64le) | ✅ Done | `make VARIANT=gcc_ntoaarch64le` builds all middleware. |
+```sh
+tools/qnx-mac/setup.sh test     # or open the qnx job's qnx-vm-results artifact
+ls build/qnx-mac/results/       # one <name>.log per row above, plus summary.txt
+```
 
----
-## Engineer 4 – Test & Bench
-
-| Gap | Status | What’s needed |
-|-----|--------|---------------|
-| Client reads 20 frames & prints `sequence_id` | ✅ Done | Run `./test_client`; verify output contains 20 lines with monotonic `seq_id`. |
-| Devctl `SET_RATE` changes live | ✅ Done | `devctl /dev/sensor0 DCMD_SENSOR_SET_RATE 500`; graph jumps instantly. |
-| Emergency‑stop latency | ✅ Done | “12 µs from pulse send to flag set”. |
-| Cross‑compile for aarch64le | ✅ Done | `make VARIANT=gcc_ntoaarch64le && ./bin/test_client`. |
-| Fault‑injection: RM kill‑‑9 while client reading | 📋 Pending | `src/test_client.c` already has reconnect logic (`RECONNECT` message); needs QNX target: kill‑9 the RM mid‑read, verify client reconnects. |
-| Shared‑memory unlink at startup | ✅ Done | Code: `middleware/tests/test_shm_unlink.c` — `shm_unlink("/sensor_ring_shm")` before first run; runs on host and QNX, reports PASS when the object is gone. |
-
----
-## Overall “Gap‑Closing” Checklist
-
-| Action | Engineer | Effort | Video‑worthy? |
-|--------|----------|--------|---------------|
-| Run `verify_deliverables.sh` (already done) | All | < 30 s | – |
-| Record Concept 1 (Latency Duel) | Eng 1 | 5 min screen capture | **Yes** |
-| Record Concept 2 (Pulse survives death) | Eng 1 / Eng 2 | 5 min | **Yes** |
-| Record Concept 3 (Noisy neighbor) | Eng 1 | 5 min | **Yes** |
-| Record Concept 4 (Devctl rate change) | Eng 1 | 3 min | **Yes** |
-| Record Concept 5 (Emergency stop) | Eng 1 | 4 min | **Yes** |
-| Fault‑Injection #1 (RM kill‑‑9) | Eng 1 | 2 min | **Yes** (already in Concept 1) |
-| Fault‑Injection #2 (Ring overrun) | Eng 1 | 2 min | **Yes** (gap number) |
-| Fault‑Injection #5 (Noisy‑neighbor jitter) | Eng 1 / Eng 2 | 3 min | **Yes** |
-| Fault‑Injection #7 (Subscriber crash) | Eng 1 | 2 min | **Yes** |
-| Fault‑Injection #9 (Live rate change) | Eng 1 | 2 min | **Yes** |
-| Fault‑Injection #11 (Emergency‑stop latency) | Eng 1 | 2 min | **Yes** |
-| Fault‑Injection #12 (Clean teardown) | Eng 1 | 2 min | **Yes** |
-| Appendices (torn read, priority inversion, etc.) | Eng 1‑4 | 1 each | **No** – supplemental deck |
-| Cross‑compile all binaries for aarch64le | All | 1 min each | – (already done) |
-
----
-### Bottom Line
-- **Engineer 1** has only a few pending micro‑benchmarks and the `USE_HW_MMIO` documentation.
-- **Engineers 2‑4** have mostly “appendix” items; the core functionality (pulse, ring, wakeup, pub/sub) is already compiled and tested for both `gcc_ntox86_64` and `gcc_ntoaarch64le`.
-- All **video‑worthy** gaps can be filled with short screen‑capture or terminal‑log takes that fit comfortably within the remaining hackathon time.
+Read the log, confirm it shows PASS (not SKIPPED), then edit the row: set the
+status to ✅ and put the CI run URL or the date in Notes.

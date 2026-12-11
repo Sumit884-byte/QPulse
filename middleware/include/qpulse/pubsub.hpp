@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // pubsub.hpp - QPulse typed publish/subscribe API (Engineer 3).
 //
 //   qp::Topic<qp_sensor_sample_t> topic(QP_TOPIC_SENSOR_RAW);

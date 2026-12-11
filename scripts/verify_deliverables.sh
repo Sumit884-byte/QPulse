@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # verify_deliverables.sh - QPulse verification gap runner (all engineers).
 #
@@ -59,7 +60,7 @@ build_qnx_test() {
     return 0
   fi
   if qcc -Vgcc_ntox86_64 -Wall -Wextra -O2 -I "$ROOT/include" \
-      "$ROOT/middleware/src/$name.c" -o "$ROOT/bin/$name" 2>/dev/null; then
+      "$ROOT/${QNX_SRC_DIR:-middleware/src}/$name.c" -o "$ROOT/bin/$name" 2>/dev/null; then
     ok "built $name (QNX)"
   else
     bad "build $name (QNX)"
@@ -110,9 +111,9 @@ if build_qnx_test torn_read_qnx; then
 fi
 
 # E1-4: Lost/duplicated/late pulses — 100-pulse burst with 5 ms delay (QNX target)
-if build_qnx_test pulse_burst_qnx; then
-  if [ -x "$ROOT/bin/pulse_burst_qnx" ]; then
-    skip "E1 lost/dup/late pulses (run ./pulse_burst_qnx sub & ./pulse_burst_qnx pub on QNX target)"
+if QNX_SRC_DIR=tests/qnx build_qnx_test bench_pulse_burst; then
+  if [ -x "$ROOT/bin/bench_pulse_burst" ]; then
+    skip "E1 lost/dup/late pulses (run ./bench_pulse_burst on the QNX target; automated in the VM suite)"
   fi
 fi
 
@@ -153,8 +154,8 @@ fi
 skip "E2 name-service coid persistence across restart (needs QNX target: name_ctl after RM restart)"
 
 # E2-5: Lost/dup pulses under load — 100-pulse burst + 5ms delay (QNX target)
-if build_qnx_test pulse_burst_qnx; then
-  skip "E2 lost/dup pulses under load (run ./pulse_burst_qnx sub & ./pulse_burst_qnx pub on QNX target)"
+if QNX_SRC_DIR=tests/qnx build_qnx_test bench_pulse_burst; then
+  skip "E2 lost/dup pulses under load (run ./bench_pulse_burst on the QNX target; automated in the VM suite)"
 fi
 
 # ---------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* dbg_proxy.h - bounded receive path for debug-protocol "okdata" packets.
  *
  * Packet layout (little endian):

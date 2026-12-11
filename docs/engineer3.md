@@ -11,7 +11,7 @@ The typed publish/subscribe layer, real-time thread setup, and the priority-inve
 | QNX wakeup path (channel + pulses) | **Passes on QNX 8.0.** |
 | Priority-inversion A/B test | **Confirmed on QNX 8.0.** Results below. |
 | Cross-process transport | Engineer 2's work. The hooks are below. |
-| `ipc_contract.h` | **DRAFT.** Everyone please review it, then we freeze it. |
+| `ipc_contract.h` | **Frozen at v3** (9 Dec): adds `QP_PULSE_STOP`, `DCMD_SENSOR_SET_FAULT` and `active_fault` in the status. `include/qpulse/ipc_contract.h` now maps onto `include/ipc_contract.h` instead of defining its own pulse codes. |
 
 ## Using it
 

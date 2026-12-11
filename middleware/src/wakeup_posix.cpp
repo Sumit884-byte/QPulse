@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Non-QNX (POSIX) implementation of WakeupChannel for off-target testing.
 // Same contract as the QNX version; priorities are ignored.
 #ifndef __QNXNTO__

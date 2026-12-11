@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // rt.hpp - real-time thread helpers (Engineer 3).
 //
 // Encodes the QNX SDP 8.0 rules we verified:

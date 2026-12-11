@@ -1,58 +1,80 @@
 // SPDX-License-Identifier: MIT
+/* imu_model.c - realistic simulated MEMS IMU signal. See imu_model.h. */
 #include "imu_model.h"
+
 #include <math.h>
+#include <string.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define GRAVITY_MPS2 9.81
-
-/* Deterministic xorshift32 PRNG -> uniform double in (0, 1] */
-static double next_uniform(uint32_t *state) {
-    uint32_t x = *state;
-    if (x == 0) x = 0x6D2B79F5u;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
+double imu_rand_uniform(uint64_t *state)
+{
+    /* xorshift64* (Vigna): small, fast, good enough for test signals. */
+    uint64_t x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
     *state = x;
-    return ((double)x + 1.0) / 4294967296.0;
+    return (double)((x * UINT64_C(2685821657736338717)) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-/* Box-Muller transform -> standard normal N(0, 1) */
-static double next_gaussian(uint32_t *state) {
-    double u1 = next_uniform(state);
-    double u2 = next_uniform(state);
-    return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+double imu_rand_normal(uint64_t *state, int *have_spare, double *spare)
+{
+    if (*have_spare) {
+        *have_spare = 0;
+        return *spare;
+    }
+    double u1;
+    do {
+        u1 = imu_rand_uniform(state);
+    } while (u1 <= 1e-300);
+    const double u2 = imu_rand_uniform(state);
+    const double r = sqrt(-2.0 * log(u1));
+    *spare = r * sin(2.0 * M_PI * u2);
+    *have_spare = 1;
+    return r * cos(2.0 * M_PI * u2);
 }
 
-void imu_model_init(imu_model_t *m, uint32_t seed) {
-    m->rng_state         = (seed != 0) ? seed : 12345u;
-    m->sample_rate_hz    = 100.0;
-    m->noise_sigma_accel = 0.03;   /* Matches docs/sensor-faults.md */
-    m->noise_sigma_gyro  = 0.001;  /* ~0.05 deg/s RMS */
-    m->bias_ax           = 0.02;   /* Small static bias (m/s^2) */
-    m->bias_ay           = -0.015;
-    m->bias_az           = 0.03;
-    m->vib_amp_z         = 0.05;   /* Vertical road vibration amplitude */
-    m->vib_freq_hz       = 15.0;   /* Typical 15 Hz suspension/road frequency */
-    m->sample_index      = 0;
+void imu_model_init(imu_model_t *m, uint64_t seed)
+{
+    memset(m, 0, sizeof *m);
+    /* One plausible part: offsets well inside the datasheet tolerances. */
+    m->accel_bias[0] = 0.049;   /*  5 mg */
+    m->accel_bias[1] = -0.029;  /* -3 mg */
+    m->accel_bias[2] = 0.078;   /*  8 mg */
+    m->gyro_bias[0] = 0.0021;   /*  0.12 dps */
+    m->gyro_bias[1] = -0.0012;  /* -0.07 dps */
+    m->gyro_bias[2] = 0.0030;   /*  0.17 dps */
+    m->accel_noise = IMU_ACCEL_NOISE_MS2;
+    m->gyro_noise = IMU_GYRO_NOISE_RADS;
+    m->vib_ampl = IMU_VIB_AMPL_MS2;
+    m->vib_freq_hz = IMU_VIB_FREQ_HZ;
+    m->rng = seed ? seed : UINT64_C(0x9E3779B97F4A7C15);
 }
 
-imu_sample_t imu_model_next(imu_model_t *m) {
-    imu_sample_t s;
-    double t = (double)m->sample_index / m->sample_rate_hz;
-    double road_vib = m->vib_amp_z * sin(2.0 * M_PI * m->vib_freq_hz * t);
+static double clampd(double v, double fs)
+{
+    return v > fs ? fs : (v < -fs ? -fs : v);
+}
 
-    s.ax = m->bias_ax + m->noise_sigma_accel * next_gaussian(&m->rng_state);
-    s.ay = m->bias_ay + m->noise_sigma_accel * next_gaussian(&m->rng_state);
-    s.az = GRAVITY_MPS2 + m->bias_az + road_vib
-         + m->noise_sigma_accel * next_gaussian(&m->rng_state);
+void imu_model_sample(imu_model_t *m, double t_s, sensor_frame_t *f)
+{
+    double n[7];
+    for (int i = 0; i < 7; i++)
+        n[i] = imu_rand_normal(&m->rng, &m->have_spare, &m->spare);
 
-    s.gx = m->noise_sigma_gyro * next_gaussian(&m->rng_state);
-    s.gy = m->noise_sigma_gyro * next_gaussian(&m->rng_state);
-    s.gz = m->noise_sigma_gyro * next_gaussian(&m->rng_state);
-
-    m->sample_index++;
-    return s;
+    const double vib = m->vib_ampl * sin(2.0 * M_PI * m->vib_freq_hz * t_s);
+    const double accel[3] = {
+        m->accel_bias[0] + m->accel_noise * n[0],
+        m->accel_bias[1] + m->accel_noise * n[1],
+        IMU_GRAVITY_MS2 + m->accel_bias[2] + vib + m->accel_noise * n[2],
+    };
+    for (int i = 0; i < 3; i++) {
+        /* A real converter clips at full scale; a healthy signal never gets close. */
+        f->accel_xyz[i] = (float)clampd(accel[i], IMU_ACCEL_FS_MS2);
+        f->gyro_xyz[i] = (float)clampd(m->gyro_bias[i] + m->gyro_noise * n[3 + i], IMU_GYRO_FS_RADS);
+    }
+    f->temperature_c = (float)(25.0 + 0.5 * sin(2.0 * M_PI * t_s / 600.0) + IMU_TEMP_NOISE_C * n[6]);
 }

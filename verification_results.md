@@ -92,7 +92,7 @@ unprivileged user cannot request `SCHED_FIFO`. The RT benches correctly report
 
 **Needs `qcc` to compile:**
 - `torn_read_qnx.c` (E1-3) — QNX-only, calls `ThreadCtl(_NTO_TCTL_IO)` and uses inline `cli`/`sti`.
-- `pulse_burst_qnx.c` (E1-4 / E2-5) — QNX-only, `name_attach` / `MsgSendPulse`.
+- `tests/qnx/bench_pulse_burst.c` (E1-4 / E2-5) — QNX-only, `MsgSendPulse` burst with a 5 ms stall (replaces the removed `pulse_burst_qnx.c`).
 - `test_shm_unlink.c` (E4-7) on QNX.
 
 **Needs real RT scheduling:**

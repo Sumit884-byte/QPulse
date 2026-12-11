@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # install-sdp.sh - one-time install of QNX Software Center + SDP 8.0 into the
 # `qnx-home` Docker volume. Runs INSIDE the x86_64 container; start it with

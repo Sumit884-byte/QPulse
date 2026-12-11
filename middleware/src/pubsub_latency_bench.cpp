@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // pubsub_latency_bench.cpp - Pub/sub latency under stress (noisy neighbor).
 //
 // Engineer 3 gap: "Same noisy-neighbor test from Engineer 2; overlay pub/sub
@@ -12,7 +13,10 @@
 //     middleware/src/rt.cpp middleware/src/pubsub.cpp middleware/src/wakeup_posix.cpp
 //     pubsub_latency_bench.cpp -lpthread
 //
-// Run: ./pubsub_latency_bench [messages] [hog_burst_ms]
+// Run: ./pubsub_latency_bench [messages] [hog_burst_ms] [hog_priority]
+//   hog_priority: 30 (default, below the subscriber), 50 (= the subscriber:
+//   the "noisy neighbour at the same priority" case), or 0 for no hog at all.
+//   Compare p99 with 0 and with 50 to see what a same-priority neighbour costs.
 #include "qpulse/pubsub.hpp"
 
 #include <algorithm>
@@ -42,9 +46,10 @@ int main(int argc, char** argv) {
     int hog_burst_ms = 5;
     if (argc > 1) messages = std::atoi(argv[1]);
     if (argc > 2) hog_burst_ms = std::atoi(argv[2]);
+    int hog_prio = 30;
+    if (argc > 3) hog_prio = std::atoi(argv[3]);
 
     constexpr int kSubPrio = QP_PRIO_SENSOR_SUB; // 50
-    constexpr int kHogPrio = 30;
     constexpr int kPubPrio = QP_PRIO_PUBLISHER;  // 20
     constexpr int kMainPrio = 55;
 
@@ -81,13 +86,19 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<bool> stop_hog{false};
-    RtThread hog = start_rt_thread({"hog-mid", SCHED_FIFO, kHogPrio, 0}, [&] {
-        while (!stop_hog.load(std::memory_order_relaxed)) {
-            const uint64_t end = now_ns() + uint64_t(hog_burst_ms) * 1000000ull;
-            while (now_ns() < end) {}
-            sleep_ns(1000000);
-        }
-    });
+    RtThread hog;
+    if (hog_prio > 0) {
+        hog = start_rt_thread({"hog", SCHED_FIFO, hog_prio, 0}, [&] {
+            while (!stop_hog.load(std::memory_order_relaxed)) {
+                const uint64_t end = now_ns() + uint64_t(hog_burst_ms) * 1000000ull;
+                while (now_ns() < end) {}
+                sleep_ns(1000000);
+            }
+        });
+    }
+    std::printf("neighbour: %s\n", hog_prio > 0 ? "CPU hog on the subscriber's core" : "none");
+    if (hog_prio > 0)
+        std::printf("hog priority %d (subscriber %d), %d ms bursts\n", hog_prio, kSubPrio, hog_burst_ms);
 
     auto pub = topic.advertise();
     RtThread pub_t = start_rt_thread({"pub-lo", SCHED_FIFO, kPubPrio, 1}, [&] {
@@ -110,7 +121,7 @@ int main(int argc, char** argv) {
         lat = latencies;
     }
 
-    const bool rt = sub.rt_applied() && hog.rt_applied && pub_t.rt_applied;
+    const bool rt = sub.rt_applied() && (hog_prio == 0 || hog.rt_applied) && pub_t.rt_applied;
     std::printf("received %llu / %d, dropped %llu, sequence gaps %llu\n",
                 (unsigned long long)sub.received(), messages,
                 (unsigned long long)sub.dropped(),

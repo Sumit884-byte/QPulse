@@ -11,9 +11,9 @@ at each point below. Variable names are examples; use the real ones.
 | right after `MsgReceive/MsgReceivePulse` returns a pulse | `QP_TRACE(QP_EV_PULSE_RECV, pulse.value.sival_int, 0);` |
 | after a successful read of `/dev/sensor0` | `QP_TRACE(QP_EV_SENSOR_READ, frame.sequence_id, 0);` |
 | ring push / pop (if the ring is used) | `QP_TRACE(QP_EV_RING_PUSH, seq, 0);` / `QP_TRACE(QP_EV_RING_POP, seq, 0);` |
-| supervisor state change | `QP_TRACE(QP_EV_STATE_CHANGE, old_state, new_state);` |
+| supervisor state change | `QP_TRACE(QP_EV_SUPERVISOR_STATE, new_state, cause);` |
 
-`bench_pulse_burst.c` already emits `QP_EV_PULSE_SEND` / `QP_EV_PULSE_RECV`, so
+`tests/qnx/bench_pulse_burst.c` already emits `QP_EV_PULSE_SEND` / `QP_EV_PULSE_RECV`, so
 it can produce a sample trace on its own.
 
 ## Capture a `.kev` file in the VM

@@ -1,36 +1,122 @@
-# QPulse MEMS IMU Sensor Fault Specification
+# Sensor faults: model, injection and detection
 
-## 1. Reference Sensor & Assumptions
-Thresholds below are derived from the **InvenSense MPU-6050** MEMS IMU datasheet (typical automotive/robotics configuration) and first-principles signal limits. Adjust sample counts (`N`) if `/dev/sensor0` runs at a different nominal rate.
+QPulse simulates an InvenSense **MPU-6050** 6-axis IMU behind `/dev/sensor0`. The
+resource manager can inject six common IMU faults, and the safety supervisor
+(`src/supervisor_core.c`) must detect each one and reach `SAFE_STATE` within a
+deadline. This page lists every threshold and the reason for it.
 
-* **Nominal sampling rate ($f_s$):** 100 Hz (nominal frame period $T_s = 10\text{ ms}$)
-* **Accelerometer full-scale range (FSR):** $\pm 4g$ ($\pm 39.24\text{ m/s}^2$)
-* **Gyroscope full-scale range (FSR):** $\pm 250^\circ/\text{s}$ ($\pm 4.36\text{ rad/s}$)
-* **Nominal accelerometer RMS noise ($\sigma$):** $\approx 0.03\text{ m/s}^2$ (from $400\ \mu g/\sqrt{\text{Hz}}$ across a ~50 Hz DLPF bandwidth)
-* **State machine:** `NORMAL` -> `WARNING` -> `SAFE_STATE` (sends `STOP` to `/dev/sensor0`)
+> Thresholds come from the datasheet, from published sensor-fault taxonomies, or
+> from the frame rate. Detection latencies in this page come from the host unit
+> test in **simulated time**. VM numbers are in the VM test log and are
+> **measured in a QEMU VM**: they are not real-time guarantees.
 
----
+## 1. Healthy signal model (`src/imu_model.c`)
 
-## 2. Failure Modes, Thresholds, and Reactions
+| Quantity | Value in the model | Source |
+|---|---|---|
+| Accelerometer range | ±4 g (8192 LSB/g) | MPU-6050 PS rev 3.4, §6.2 (AFS_SEL = 1) |
+| Gyroscope range | ±250 °/s = ±4.363 rad/s (131 LSB/(°/s)) | PS §6.1 (FS_SEL = 0) |
+| Digital low-pass filter | 44 Hz accel / 42 Hz gyro | Register map §4.3 (DLPF_CFG = 3) |
+| Accel noise density | 400 µg/√Hz → σ = **0.0327 m/s²** per axis | PS §6.2; noise bandwidth ≈ π/2 × 44 Hz ≈ 69 Hz |
+| Gyro noise density | 0.005 °/s/√Hz → σ = **7.25 × 10⁻⁴ rad/s** | PS §6.1, same bandwidth |
+| Accel bias (after calibration) | (0.049, −0.029, 0.078) m/s² (≤ 8 mg) | Inside the ±50 mg (X/Y), ±80 mg (Z) zero-g offset of PS §6.2 |
+| Gyro bias (after calibration) | (0.0021, −0.0012, 0.0030) rad/s | Residual after start-up calibration; raw ZRO is ±20 °/s |
+| Gravity | +9.80665 m/s² on z (vehicle level) | — |
+| Road vibration | 0.15 m/s² at 12 Hz on z | Typical body vibration of a car on a smooth road; small next to the 1 m/s² noise limit |
+| Temperature | 25 °C + 0.5 °C sine (10 min period) + noise | — |
 
-| Fault | What it looks like in the data | Detection rule and threshold | Reaction & deadline | Threshold basis |
-| :--- | :--- | :--- | :--- | :--- |
-| **Stuck output** | Identical raw/scaled value across consecutive frames (frozen ADC or I2C register lockup). | `|x[k] - x[k-1]| == 0` (or `< 1e-5` m/s²) on all 3 accel axes for `N` consecutive frames.<br>• `WARNING`: `N >= 5` frames (50 ms)<br>• `SAFE_STATE`: `N >= 10` frames (100 ms) | Transition `NORMAL -> WARNING` at 50 ms; force `SAFE_STATE` + `STOP` at **100 ms**. | A live MPU-6050 always exhibits thermal/white noise ($\sigma \approx 0.03\text{ m/s}^2$); 10 identical samples in a row has near-zero probability in healthy hardware. |
-| **Bias drift** | Slow DC offset growth away from expected $1g$ ($9.81\text{ m/s}^2$) gravity vector during steady state. | Rolling mean (1 s / 100 frames) of `|accel_mag - 9.81|` exceeds threshold.<br>• `WARNING`: `> 0.50 m/s²` (~50 mg)<br>• `SAFE_STATE`: `> 1.50 m/s²` (~150 mg) | Log drift in `WARNING`; force `SAFE_STATE` + `STOP` within **1000 ms** (1 window) of crossing $1.50\text{ m/s}^2$. | MPU-6050 initial zero-g tolerance is typically $\pm 50\text{–}80\text{ mg}$; sustained drift $> 150\text{ mg}$ indicates MEMS mechanical stress, thermal runaway, or uncalibrated failure. |
-| **Noise burst (EMI)** | Short, high-variance spikes caused by motor switching, loose ground, or electromagnetic interference. | Rolling standard deviation ($\sigma_{win}$) over 20 frames (200 ms) exceeds multiple of nominal $\sigma$.<br>• `WARNING`: `sigma_win > 0.30 m/s²` (~10x nominal $\sigma$)<br>• `SAFE_STATE`: `sigma_win > 1.00 m/s²` (~33x nominal $\sigma$) for 2 consecutive windows | Enter `WARNING` on first spike window; force `SAFE_STATE` + `STOP` within **400 ms** if sustained. | Distinguishes brief road bumps from sustained EMI corruption well above the $0.03\text{ m/s}^2$ datasheet noise floor. |
-| **Saturation** | Signal clipped at positive or negative full-scale rail (damaged MEMS element or rail short). | Any axis meets or exceeds 98% of FSR (`>= 38.45 m/s²` for $\pm 4g$ accel, or `>= 245 deg/s` for gyro).<br>• `WARNING`: 1–2 frames<br>• `SAFE_STATE`: `>= 3` consecutive frames (30 ms) | Enter `WARNING` immediately; force `SAFE_STATE` + `STOP` within **30 ms**. | Normal vehicle dynamics stay well below $\pm 4g$; 3 consecutive clipped frames rule out a single-sample glitch and confirm rail lock. |
-| **Dropout (bus fault)** | No new frames arriving from `/dev/sensor0` (disconnected wire, I2C bus hang, or resource manager stall). | Frame age `(t_now - t_last_frame)` or sequence gap exceeds deadline.<br>• `WARNING`: age `> 20 ms` (1 missed frame)<br>• `SAFE_STATE`: age `> 50 ms` (5 missed frames) or sequence gap `>= 5` | Enter `WARNING` at 20 ms; force `SAFE_STATE` + `STOP` within **50 ms**. | At 100 Hz ($T_s = 10\text{ ms}$), 50 ms without fresh inertial data is the hard upper bound before closed-loop control becomes blind. |
-| **Timing jitter** | Uneven spacing between consecutive frame timestamps (scheduler starvation or bus contention). | Inter-frame delta `|dt - 10 ms|` exceeds tolerance.<br>• `WARNING`: `|dt - 10 ms| > 3 ms` (30% of $T_s$)<br>• `SAFE_STATE`: `|dt - 10 ms| > 5 ms` (50% of $T_s$) for `>= 3` frames within a 10-frame window | Enter `WARNING` on single jitter violation; force `SAFE_STATE` + `STOP` within **100 ms** if persistent. | Real-time control loops assume uniform $T_s$; jitter $> 50\%$ breaks discrete integration and indicates RTOS priority inversion or bus overload. |
+`tests/host/test_imu_model.c` checks the model over 10,000 samples: the mean
+of each axis matches gravity plus bias, and σ matches the datasheet value within
+statistical tolerance.
 
----
+## 2. Fault table
 
-## 3. Fault Injection Commands (for `sensor_resmgr`)
-To verify the supervisor in the QEMU VM (`qp_supervisor_test`), `sensor_resmgr` should accept these write commands on `/dev/sensor0`:
+Injected with `echo FAULT=<name> > /dev/sensor0` or with
+`devctl(DCMD_SENSOR_SET_FAULT)` (`include/ipc_contract.h`, contract v3).
+`FAULT=none` clears the fault. `DCMD_SENSOR_GET_STATUS` reports the active
+fault, and every faulty frame carries `STATUS_FAULT_INJECTED`.
 
-* `FAULT=none` — restore normal IMU signal model
-* `FAULT=stuck` — freeze output at last sample
-* `FAULT=drift` — add $+0.2\text{ m/s}^2$ per second ramp to $z$-axis
-* `FAULT=noise` — inject $\sigma = 2.0\text{ m/s}^2$ white noise burst
-* `FAULT=saturation` — clamp output to $+39.24\text{ m/s}^2$
-* `FAULT=dropout` — pause frame publication
-* `FAULT=jitter` — add random $\pm 6\text{ ms}$ delay between frames
+| Fault | Real-world cause | What injection does (`src/sensor_fault.c`) | Detection rule (defaults, T = 1/rate) | Deadline at 50 Hz |
+|---|---|---|---|---|
+| **stuck** (frozen output) | I²C bus lock-up, a FIFO that stops updating, firmware hang. The "CONSTANT" fault in Sharma et al. | Every frame repeats the last delivered sample bit for bit. The sequence id and timestamp still advance | 3 bit-identical frames in a row that also span ≥ 50 ms. Real noise (σ 0.03 m/s²) makes two equal float samples practically impossible | 130 ms |
+| **drift** (bias drift) | Temperature-driven offset change, ageing, mounting stress (PS §6.2: zero-g level change over 0–70 °C is ±35 mg on X/Y and ±60 mg on Z) | Adds 2.0 m/s² per second to accel z | Low-pass the norm \|a\| (τ = 0.5 s) and compare it with a 1 s start-up reference. WARNING at 0.3 m/s², SAFE at 0.6 m/s². Only plausible frames feed it, so noise and saturation do not trigger a false drift | 1240 ms |
+| **noise** (EMI burst) | Ignition, motor or PWM interference coupling into the sensor lines. The "NOISE" fault in Ni et al. | Adds white noise, σ 3.0 m/s² (accel) and 0.5 rad/s (gyro) | Rolling σ of first differences divided by √2 (this removes drift and slow motion) over W = clamp(0.16 × rate, 8, 64) frames. SAFE above 1.0 m/s² (≈ 30 × the healthy σ) or 0.2 rad/s | 160 ms |
+| **saturation** | A shock beyond ±4 g, or a failed sensor pinned at a rail | Pins accel z at +4 g and gyro z at full scale | \|x\| ≥ 0.98 × full scale on any axis for 3 frames in a row | 120 ms |
+| **dropout** | Lost bus or power, a crashed driver | No new frames at all | Supervisor's own timer: no frame for max(4T, 30 ms) → WARNING, for max(6T, 60 ms) → SAFE | 160 ms |
+| **jitter** (timing) | Bus contention, an overloaded producer | Randomly skips 1–2 ticks (p = 0.5) | An interval off by more than 0.5 T is an event. 2 events in the last 8 frames → WARNING, 4 → SAFE | 1240 ms |
+
+Two transport checks run alongside the fault checks:
+
+- **Stale frame**: a frame older than max(5T, 100 ms) on arrival, or 3 repeated sequence ids.
+- **Sequence gap**: more than max(5, rate/10) frames lost within one second.
+
+### Why each threshold
+
+- **Counts of 3 frames** (stuck, saturation, stale). One bad frame is not
+  enough: a real shock can saturate for a frame. Three frames at 50 Hz is
+  60 ms, which leaves most of a fault-tolerant time interval of a few hundred
+  ms for the reaction. A real FTTI comes from the vehicle-level hazard analysis.
+- **Noise limit of 1.0 m/s²** is about 30 times the healthy σ. Vibration at
+  12 Hz adds about 0.15 m/s², so a healthy run never comes near the limit. The
+  host test runs healthy sensors at 10, 50, 100, 500 and 1000 Hz with 2 % timing
+  jitter and gets **zero** warnings.
+- **Drift limit of 0.6 m/s²** (≈ 60 mg) is just above the datasheet's
+  worst-case temperature drift of the zero-g level (±60 mg on Z). Anything larger is a fault, not ordinary
+  temperature change.
+- **Deadline** = detection time + a margin of max(2T, 20 ms) for scheduling:
+  - stuck: max(4T, 50 ms + 2T);
+  - saturation: 4T;
+  - noise: (W/2 + 2) T;
+  - dropout: the SAFE timeout;
+  - drift: 1200 ms;
+  - jitter: max(1 s, 60T).
+
+  `safety_manifest --emit-safety-manifest` prints the deadline at every rate,
+  computed by the same function the tests use.
+
+### Cause precedence
+
+The checks run in this order, and the first one that fires names the cause:
+dropout → stale → sequence gap → stuck → saturation → noise → drift → jitter.
+SAFE_STATE **latches**: once it is reached, only `sup_reset()` (an operator
+action) clears it. Saturated frames are kept out of the noise window, and the
+drift filter takes only frames that are not saturated, not noisy and not stuck.
+This is what keeps each fault reporting its own cause.
+
+## 3. Detection latency (host, simulated time)
+
+Results from `tests/host/test_supervisor.c` at 50 Hz, 200 trials per fault,
+with random injection times. This is **simulated time on the host, not a VM
+and not real hardware**.
+
+| Fault | p50 | max | Deadline |
+|---|---|---|---|
+| stuck | 59 ms | 61 ms | 130 ms |
+| drift | 678 ms | 681 ms | 1240 ms |
+| noise | 20 ms | 60 ms | 160 ms |
+| saturation | 59 ms | 61 ms | 120 ms |
+| dropout | 119 ms | 121 ms | 160 ms |
+| jitter | 279 ms | 1000 ms | 1240 ms |
+
+The test also covers 20, 100 and 1000 Hz. In the QNX VM suite,
+`qp_supervisor_test` injects every fault into the real resource manager and
+prints p50, p99 and max in µs, **measured in a QEMU VM**. The VM log is in
+`build/qnx-mac/results/supervisor.log`.
+
+## 4. Limitations
+
+- The drift check assumes the vehicle is roughly level and not accelerating
+  for long periods: it watches |a| against gravity. Sustained braking or a
+  steep hill looks like drift. A production system would cross-check with
+  wheel speed or GNSS.
+- Jitter detection at 1 kHz needs real hardware timing. In an emulated VM the
+  host scheduler adds jitter of its own.
+- One sensor cannot tell a real ±4 g crash from a saturated sensor. Telling
+  them apart needs redundancy (a second IMU), which is outside the scope.
+
+## Sources
+
+- InvenSense, *MPU-6000 and MPU-6050 Product Specification*, PS-MPU-6000A-00, rev 3.4 (2013), §6.1–6.2.
+- InvenSense, *MPU-6000 and MPU-6050 Register Map and Descriptions*, RM-MPU-6000A-00, rev 4.2, §4.3 (CONFIG / DLPF).
+- A. B. Sharma, L. Golubchik, R. Govindan, "Sensor faults: Detection methods and prevalence in real-world datasets," *ACM Transactions on Sensor Networks* 6(3), 2010.
+- K. Ni et al., "Sensor network data fault types," *ACM Transactions on Sensor Networks* 5(3), 2009.

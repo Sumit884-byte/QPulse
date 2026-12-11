@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure (ASan + UBSan)
-        run: cmake -S tests -B build-fuzz -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DQPULSE_FUZZ=ON
       - name: Build fuzzer
         run: cmake --build build-fuzz --target fuzz_dbg
       - name: Run fuzzer (fails on any crash or sanitizer report)
-        run: ctest --test-dir build-fuzz --output-on-failure
+        run: ctest --test-dir build-fuzz -R fuzz_dbg --output-on-failure

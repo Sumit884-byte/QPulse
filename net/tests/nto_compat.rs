@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Integration tests for the nto_compat shim, run on the host.
 //!
 //! The peer-credential tests use a real connected socket pair, so they exercise

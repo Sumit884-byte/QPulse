@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // wakeup.hpp - how a publisher wakes a blocked subscriber thread.
 //
 // QNX: a channel per subscriber + MsgSendPulse(). The channel is created with

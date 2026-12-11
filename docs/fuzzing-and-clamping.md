@@ -13,7 +13,7 @@ enforces three rules before it copies a single byte:
    tot_len)`. If the packet does not fit, it is truncated and the call returns
    `DBG_CLAMPED`; on any error nothing is written and `tot_len` is unchanged.
 
-`tests/fuzz_dbg.c` throws random packets at the receiver: truncated headers,
+`tests/fuzz/fuzz_dbg.c` throws random packets at the receiver: truncated headers,
 wrong command bytes, declared length `0xFFFFFFFF`, off-by-one lengths and
 random lengths. Each packet is allocated at its exact size so AddressSanitizer
 catches any over-read, and a canary region after the destination buffer

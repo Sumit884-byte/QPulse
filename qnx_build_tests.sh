@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 #
 # qnx_build_tests.sh - Build all QPulse QNX-only tests with qcc (QNX SDP 8.0).
 #
@@ -42,8 +43,8 @@ echo "  built bin/torn_read_qnx"
 # E1-4 + E2-5: 100-pulse burst with 5 ms delay (lost/dup/late pulses)
 # ---------------------------------------------------------------------------
 qcc -V"$VARIANT" -Wall -Wextra -O2 -I "$ROOT/include" \
-    "$ROOT/middleware/src/pulse_burst_qnx.c" -o "$ROOT/bin/pulse_burst_qnx"
-echo "  built bin/pulse_burst_qnx"
+    "$ROOT/tests/qnx/bench_pulse_burst.c" -o "$ROOT/bin/bench_pulse_burst"
+echo "  built bin/bench_pulse_burst"
 
 # ---------------------------------------------------------------------------
 # E1-5 + E2-3: Priority inversion / inheritance bench
