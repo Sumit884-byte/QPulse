@@ -103,6 +103,7 @@ static int run_client(void)
         if (seq % 10 == 0) printf("ok seq=%u\n", rep.seq);
         usleep(100000);
     }
+    return 0; /* not reached */
 }
 
 static int ping(int coid, uint32_t seq)
